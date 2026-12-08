@@ -6,9 +6,9 @@ years, superlatives) are code; every industry phrase comes from customer.json (`
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
+from mseo import fsutil
 
 
 class FactsUnavailable(Exception):
@@ -49,7 +49,7 @@ def sensitive_hits(text: str, terms) -> tuple[int, int, bool]:
 def load_facts(path):
     """Verified claims the copy may use: {"claims": ["5-10 business days", ...]}. Raises FactsUnavailable when the file is missing or unreadable."""
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = fsutil.read_regular_json(Path(path))
     except (OSError, ValueError) as exc:
         raise FactsUnavailable(f"facts file {path} could not be read ({exc}); the claims check cannot run") from exc
     if not isinstance(data, dict) or not isinstance(data.get("claims"), list):

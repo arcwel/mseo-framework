@@ -15,9 +15,9 @@ Exit 0 · 3 no ok record for the week, or the log, research file or a record can
 
 from __future__ import annotations
 
+import io
 import csv
 import datetime as dt
-import json
 import re
 import sys
 
@@ -25,6 +25,7 @@ from mseo.content import dupes, recipes, variation
 from mseo.exits import EXIT_COULD_NOT_RUN, EXIT_OK
 from mseo.fsutil import write_json_atomic
 from mseo.run import record as record_mod
+from mseo import fsutil
 
 SCHEMA_VERSION = "mseo.topics/1"
 QUESTION_LEADS = ("how", "what", "when", "why", "can", "should", "which", "where", "do", "does", "is", "are")
@@ -33,6 +34,8 @@ COVERED_DAYS = 60
 BARE_MAX_WORDS = 2
 FILES = {"search_console": "queries.csv", "open_seo": "rankings.csv"}
 DEFAULT_TOP = 10
+MIN_QUESTION_IMPRESSIONS = 5  # a question seen less often than this ranks with the service searches
+PERSONA_TAG = re.compile(r"(?<=\?)\s*asking as:.*$", re.I | re.S)  # AI-style queries end "...? asking as: <persona>"
 
 
 class TopicsError(Exception):
@@ -47,19 +50,6 @@ def today() -> dt.date:
 
 # ---------------------------------------------------------------- records
 
-def ok_records(ws) -> list[dict]:
-    folder = ws.path("data", "runs")
-    out = []
-    for path in sorted(folder.glob("*/record.json")) if folder.is_dir() else []:
-        try:
-            rec = record_mod.load(path)
-        except (OSError, ValueError, record_mod.RecordInvalid):
-            continue
-        if rec.get("status") == record_mod.OK:
-            out.append(rec)
-    return out
-
-
 def latest_for_week(ws, recs: list[dict], source: str, week: str):
     """(record, rows) for the newest ok record of `source` whose period is the ISO week and that holds the file."""
     period = record_mod.week_period(week, ws.config["timezone"])
@@ -71,8 +61,7 @@ def latest_for_week(ws, recs: list[dict], source: str, week: str):
         return None, []
     rec = mine[-1]
     path = ws.path("data", "runs", rec["run_id"], name)
-    with path.open(newline="", encoding="utf-8") as fh:
-        return rec, list(csv.DictReader(fh))
+    return rec, list(csv.DictReader(io.StringIO(fsutil.read_regular_text(path), newline="")))
 
 
 def _num(v) -> float:
@@ -84,8 +73,16 @@ def _num(v) -> float:
 
 # ---------------------------------------------------------------- the shortlist
 
+def clean_query(query: str) -> str:
+    """One line, single spaces, without a trailing 'asking as: <persona>' tag."""
+    return PERSONA_TAG.sub("", " ".join(query.split())).strip()
+
+
 def is_brand(query: str, brand_terms) -> bool:
-    return any(re.search(t, query, re.I) for t in brand_terms)
+    """A brand term matches the query as written, or with every 'and' / '&' written as '&', ' & ' or ' and '."""
+    joined = re.sub(r"\s*(?:\band\b|&)\s*", "&", query, flags=re.I)
+    forms = {query, joined, joined.replace("&", " & "), joined.replace("&", " and ")}
+    return any(re.search(t, f, re.I) for t in brand_terms for f in forms)
 
 
 def covered_titles(ws, on: dt.date) -> list[str]:
@@ -101,7 +98,7 @@ def covered_titles(ws, on: dt.date) -> list[str]:
         if -7 <= age <= COVERED_DAYS:
             titles.append(a["title"])
     try:
-        posts = json.loads(ws.file("wp_posts").read_text(encoding="utf-8"))
+        posts = fsutil.read_regular_json(ws.file("wp_posts"))
         titles += [p["title"] for p in posts if isinstance(p, dict) and p.get("title")]
     except (OSError, ValueError, KeyError):
         pass
@@ -114,6 +111,15 @@ def is_covered(query: str, titles) -> str | None:
         if dupes.jacc(q, set(dupes.words(t))) >= COVERED_JACCARD:
             return t
     return None
+
+
+def rank_class(item: dict, nouns) -> int:
+    """classify(), except a rare question (under MIN_QUESTION_IMPRESSIONS and not tracked in Open-SEO) ranks as a
+    service search."""
+    cls = classify(item["query"], nouns)
+    if cls == 0 and item["impressions"] < MIN_QUESTION_IMPRESSIONS and "open_seo" not in item["sources"]:
+        return 1
+    return cls
 
 
 def classify(query: str, nouns) -> int:
@@ -148,14 +154,14 @@ def as_question(query: str) -> str:
 
 
 def shortlist(ws, week: str, *, on: dt.date, service: str = "") -> dict:
-    recs = ok_records(ws)
+    recs = record_mod.load_all(ws, status=record_mod.OK)
     sc_rec, sc_rows = latest_for_week(ws, recs, "search_console", week)
     os_rec, os_rows = latest_for_week(ws, recs, "open_seo", week)
     if sc_rec is None and os_rec is None:
         raise TopicsError(f"no ok Search Console queries.csv or Open-SEO rankings.csv record for {week} under data/runs")
     merged: dict[str, dict] = {}
     for r in sc_rows:
-        q = (r.get("query") or "").strip()
+        q = clean_query(r.get("query") or "")
         if not q:
             continue
         key = dupes.norm(q)
@@ -165,7 +171,7 @@ def shortlist(ws, week: str, *, on: dt.date, service: str = "") -> dict:
         merged[key]["position"] = _num(r.get("position")) or merged[key]["position"]
         merged[key]["sources"].append("search_console")
     for r in os_rows:
-        q = (r.get("keyword") or "").strip()
+        q = clean_query(r.get("keyword") or "")
         if not q:
             continue
         key = dupes.norm(q)
@@ -177,7 +183,7 @@ def shortlist(ws, week: str, *, on: dt.date, service: str = "") -> dict:
     titles = covered_titles(ws, on)
     research_rel = f"{(ws.config.get('local_research') or {}).get('research_dir') or 'research/local'}/{week}.md"
     research_path = ws.path(research_rel)
-    research_text = research_path.read_text(encoding="utf-8") if research_path.is_file() else ""
+    research_text = fsutil.read_regular_text(research_path) if research_path.is_file() else ""
     places = variation.research_places(research_text) | ({variation.city_of(ws)} - {""})
     tie = tie_in_line(research_text)
     dropped, kept = [], []
@@ -191,7 +197,7 @@ def shortlist(ws, week: str, *, on: dt.date, service: str = "") -> dict:
             dropped.append({"query": q, "why": f"covered by {hit!r}"})
             continue
         named = variation.mentions(q, places)
-        kept.append({**item, "class": classify(q, nouns), "title": as_question(q), "place_named": named,
+        kept.append({**item, "class": rank_class(item, nouns), "title": as_question(q), "place_named": named,
                      "tie_in": None if named else tie})
     kept.sort(key=lambda t: (t["class"], -t["impressions"], -t["clicks"], t["query"]))
     for n, t in enumerate(kept, 1):

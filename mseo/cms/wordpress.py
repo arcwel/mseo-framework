@@ -37,6 +37,7 @@ from mseo.content import places
 from mseo.fsutil import write_json_atomic
 from mseo.exits import EXIT_COULD_NOT_RUN, EXIT_EXISTS, EXIT_FAIL, EXIT_OK
 from mseo.workspace import WorkspaceError
+from mseo import fsutil
 
 TIMEOUT = 30
 USER_AGENT = "mseo/1.0"
@@ -133,7 +134,7 @@ def _http_error(exc, site, method, path):
 
 
 def public_status(url: str) -> int | None:
-    if not (url.startswith("https://") or url.startswith("http://")):
+    if not url.startswith(("https://", "http://")):
         return None
     # No credentials are sent here, so redirects are followed (urllib follows http/https/ftp only); a site that
     # moved to www or added a trailing slash still reports its real status.
@@ -219,7 +220,7 @@ def _without_jsonld(markup: str) -> str:
 def _log_entry(ws, slug: str) -> dict:
     """The article's content-log entry, or {} when the log or the entry is missing (the dates then fall back)."""
     try:
-        log = json.loads(ws.file("content_log").read_text(encoding="utf-8"))
+        log = fsutil.read_regular_json(ws.file("content_log"))
     except (OSError, ValueError):
         return {}
     entries = log.get("articles", []) if isinstance(log, dict) else []
@@ -279,7 +280,7 @@ def post_create(ws, file, slug: str, *, title=None, excerpt=None, category=None,
     from mseo.doctor import today
 
     src = _source(ws, file)
-    text = data.decode("utf-8") if data is not None else src.read_text(encoding="utf-8")
+    text = data.decode("utf-8") if data is not None else fsutil.read_regular_text(src)
     is_md = src.suffix.lower() in (".md", ".markdown")
     entry = _log_entry(ws, slug) if is_md else {}
 
@@ -363,7 +364,7 @@ def post_create(ws, file, slug: str, *, title=None, excerpt=None, category=None,
 def page_create(ws, file, slug: str, title: str, *, publish=False, replace=False, dry_run=False,
                 allow_placeholders=False) -> tuple[int, dict]:
     src = _source(ws, file)
-    content = src.read_text(encoding="utf-8")
+    content = fsutil.read_regular_text(src)
     leftovers = [m for m in PAGE_PLACEHOLDERS if m in content]
     if leftovers and not allow_placeholders:
         return result(EXIT_FAIL, "error", [f"Refusing to publish: unresolved placeholders {', '.join(leftovers)}"],
@@ -423,7 +424,7 @@ def snippet_deploy(ws, file, *, title=None, location="body-end", publish=False, 
     read: schema-deploy renders its markup in memory so --dry-run writes nothing)."""
     if content is None:
         src = _source(ws, file)
-        content = src.read_text(encoding="utf-8")
+        content = fsutil.read_regular_text(src)
         title = title or src.stem
     elif not title:
         raise WPError("a snippet deployed from rendered content needs a title")
@@ -579,7 +580,7 @@ def schema_deploy(ws, *, dry_run=False) -> tuple[int, dict]:
     """Render the business JSON-LD and deploy it as the published head snippet SCHEMA_SNIPPET_TITLE (replacing the
     earlier one), with snippet_deploy's read-back. The markup is in the result so a dry run shows what would ship."""
     try:
-        facts = json.loads(ws.file("facts").read_text(encoding="utf-8"))
+        facts = fsutil.read_regular_json(ws.file("facts"))
     except (OSError, ValueError) as exc:
         return result(EXIT_COULD_NOT_RUN, "error", [f"facts file could not be read: {exc}"])
     try:

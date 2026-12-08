@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 CONTENT_MODULES = ["mseo.content.check", "mseo.content.lint_copy", "mseo.content.wording", "mseo.content.dupes",
-                   "mseo.content.log", "mseo.content.recipes", "mseo.content.new", "mseo.content.topics"]
+                   "mseo.content.log", "mseo.content.recipes", "mseo.content.new", "mseo.content.topics", "mseo.content.approval"]
 
 
 def register(sub, parents) -> None:

@@ -8,6 +8,7 @@ All copy: allegation phrasing and claims facts.json does not cover. Exit 1 when 
 
 from __future__ import annotations
 
+import re
 import sys
 
 from mseo.content.claims import (
@@ -19,6 +20,7 @@ from mseo.content.claims import (
     unverified_claims,
 )
 from mseo.exits import EXIT_COULD_NOT_RUN, EXIT_FAIL, EXIT_OK
+from mseo import fsutil
 
 ALLEGATIONS = ("cheap parts", "will cheat", "rip you off", "scam")
 DEFAULT_REASON = "sensitive framing (classifier risk)"
@@ -33,13 +35,34 @@ def content_rules(ws) -> dict:
             "claim_patterns": tuple(content.get("claim_patterns") or ())}
 
 
+def _phone_findings(text: str, gbp: bool) -> list:
+    phones = PHONE_RE.findall(text)
+    if gbp and phones:  # the NAP footer phone is fine on the site; Google rejects posts that carry one
+        return [("ERROR", f"phone number in text ({phones[0].strip()}) — Google auto-rejects Business Profile posts with phone numbers; use the Call now button")]
+    return []
+
+
+def _wording_findings(text: str, facts, claim_patterns) -> list:
+    findings = []
+    for phrase in ALLEGATIONS:
+        if re.search(r"\s+".join(re.escape(w) for w in phrase.split()), text.lower()):  # any whitespace run between words
+            findings.append(("WARN", f'"{phrase}" — reads as allegation about others; state what we do instead'))
+    if facts is not None:  # no invented claims: every number, guarantee or superlative must be verified
+        for claim in unverified_claims(text, facts, claim_patterns):
+            findings.append(("WARN", f'unverified claim "{claim}" — add it to the workspace facts.json if it is true, otherwise remove it'))
+    return findings
+
+
+def phrase_findings(text: str, gbp: bool = True, facts=None, *, claim_patterns=(), **_whole_text_rules) -> list:
+    """The findings of lint_text that match a phrase (a phone number, allegation wording, an unverified claim), without
+    the whole-text ones (length, sensitive-term density). content check runs these again on the text as published."""
+    return _phone_findings(text, gbp) + _wording_findings(text, facts, claim_patterns)
+
+
 def lint_text(text: str, gbp: bool = True, facts=None, *, sensitive=(), density: float = 0.05,
               reason: str = DEFAULT_REASON, claim_patterns=()):
     """Check post copy against the house content rules. Returns [(level, message)]."""
-    findings = []
-    phones = PHONE_RE.findall(text)
-    if gbp and phones:  # the NAP footer phone is fine on the site; Google rejects posts that carry one
-        findings.append(("ERROR", f"phone number in text ({phones[0].strip()}) — Google auto-rejects Business Profile posts with phone numbers; use the Call now button"))
+    findings = _phone_findings(text, gbp)
     if gbp and len(text) > GBP_CHAR_LIMIT:
         findings.append(("ERROR", f"{len(text)} chars exceeds the Business Profile limit of {GBP_CHAR_LIMIT}"))
     if gbp and sensitive:
@@ -48,19 +71,13 @@ def lint_text(text: str, gbp: bool = True, facts=None, *, sensitive=(), density:
         if share > density or leads:
             where = "headline leads with a sensitive term" if leads else f"sensitive-term density {share:.0%}"
             findings.append(("WARN", f"{where} — {reason}; lead with the service instead"))
-    for phrase in ALLEGATIONS:
-        if phrase in text.lower():
-            findings.append(("WARN", f'"{phrase}" — reads as allegation about others; state what we do instead'))
-    if facts is not None:  # no invented claims: every number, guarantee or superlative must be verified
-        for claim in unverified_claims(text, facts, claim_patterns):
-            findings.append(("WARN", f'unverified claim "{claim}" — add it to the workspace facts.json if it is true, otherwise remove it'))
-    return findings
+    return findings + _wording_findings(text, facts, claim_patterns)
 
 
 def cmd_lint(args, ctx) -> int:
     ws = ctx.open(args.workspace)
     path = ws.contains(args.file)
-    text = path.read_text(encoding="utf-8")
+    text = fsutil.read_regular_text(path)
     try:
         facts = load_facts(ws.file("facts"))
     except FactsUnavailable as exc:

@@ -1,0 +1,12 @@
+{
+  "siteEntry": [
+    {
+      "siteUrl": "SITE_URL",
+      "permissionLevel": "siteOwner"
+    },
+    {
+      "siteUrl": "https://other-site.test/",
+      "permissionLevel": "siteFullUser"
+    }
+  ]
+}

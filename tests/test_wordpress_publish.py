@@ -1,4 +1,4 @@
-"""mseo wp and mseo publish (ported from the legacy test_jj_publish.py and the wp parts of test_jj_tools.py).
+"""mseo wp and mseo publish (ported from the legacy per-customer publish and wp tests).
 
 The fix under test: WordPress gets the workspace's cms.site and its own Keychain credential, never an env file or a
 default site, and a credential for another site stops the command with exit 3 before any request.
@@ -19,7 +19,7 @@ from mseo.cms import wordpress
 from mseo.content import check
 from mseo.content import md
 from mseo.exits import EXIT_COULD_NOT_RUN, EXIT_EXISTS, EXIT_FAIL, EXIT_OK
-from tests.conftest import FX, FY, SYNTHETIC, edit_config, seal_for_tests
+from tests.conftest import FX, FY, SYNTHETIC, approve_draft_for_tests, edit_config, seal_for_tests
 from tests.fakes import FakeKeychain, FakeWordPress
 
 FX_FACTS = json.loads((SYNTHETIC / "fx" / "facts.json").read_text())
@@ -252,8 +252,11 @@ def test_an_empty_fetch_never_overwrites_the_list(env, monkeypatch):
 # ---------------------------------------------------------------- publish
 
 def pub(kc, root, *extra, kind="article"):
+    """`*APPROVED` in `extra` stands for the operator approving the draft as it is now (mseo content approve)."""
     path = root / "fx" / "drafts" / ("good_article.md" if kind == "article" else "good_gbp.txt")
     slug = ["--slug", "good-article"] if kind == "article" else []
+    if APPROVED[0] in extra:
+        approve_draft_for_tests(root, "fx", path, kind, slug[1] if slug else "")
     return run(kc, "publish", str(path), "--workspace", "fx", "--kind", kind, *slug, *extra)
 
 
@@ -307,7 +310,7 @@ def test_publishing_then_published_with_the_checked_bytes(env):
     assert pub(kc, root, *APPROVED, "--dates-confirmed") == EXIT_OK
     entry = article_entry(root)
     assert (entry["status"], entry["url"], entry["wp_id"]) == ("published", LIVE, 42)
-    assert entry["check_sha"] == hashlib.sha256(checked).hexdigest() and entry["approved"] == APPROVED[1]
+    assert entry["check_sha"] == hashlib.sha256(checked).hexdigest() and entry["approved"].startswith("Operator 20")
     assert set(wp.sites) == {SITE}
     line = next(l for l in research(root).splitlines() if "2026-11-15" in l)
     assert f"rechecked: {TODAY.isoformat()}" in line

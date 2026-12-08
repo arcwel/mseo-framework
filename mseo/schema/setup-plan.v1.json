@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mseo.invalid/schema/setup-plan.v1.json",
+  "title": "setup plan v1",
+  "description": "What the setup page signs and `mseo setup apply` runs (docs/designs/setup-page.md, section 2). It carries data only and has no slot for a secret: a credential is typed at a hidden prompt in Terminal, never put here.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "issued_at", "page_id", "workspaces"],
+  "properties": {
+    "v": {"const": 1},
+    "issued_at": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"},
+    "page_id": {"type": "string", "pattern": "^pg_[A-Za-z0-9]{1,32}$"},
+    "workspaces": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {"$ref": "#/$defs/workspace"}
+    },
+    "wake": {"type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"},
+    "alerts": {
+      "type": "array",
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["item"],
+        "properties": {
+          "item": {"enum": ["password", "heartbeat"]},
+          "replace": {"type": "boolean"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "workspace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slug"],
+      "properties": {
+        "slug": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,30}$"},
+        "new": {"type": "boolean"},
+        "set": {"type": "object", "maxProperties": 60},
+        "unset": {"type": "array", "maxItems": 60, "items": {"type": "string", "maxLength": 200}},
+        "credentials": {"type": "array", "maxItems": 8, "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,30}$"}},
+        "connect": {"type": "array", "maxItems": 3, "items": {"$ref": "#/$defs/connect"}},
+        "identity": {"type": "boolean"},
+        "schedule": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "weekly": {"type": "string", "maxLength": 20},
+            "monthly_days": {"type": "string", "maxLength": 20},
+            "monthly_time": {"type": "string", "maxLength": 20}
+          }
+        },
+        "pull_test": {"type": "boolean"}
+      }
+    },
+    "connect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["service"],
+      "properties": {
+        "service": {"enum": ["google", "google-ads", "google-business"]},
+        "client_file": {"type": "string", "maxLength": 1024},
+        "ads_customer_id": {"type": "string", "pattern": "^(\\d{10}|\\d{3}-\\d{3}-\\d{4})$"},
+        "ads_login_customer_id": {"type": "string", "pattern": "^(\\d{10}|\\d{3}-\\d{3}-\\d{4})$"}
+      }
+    }
+  }
+}

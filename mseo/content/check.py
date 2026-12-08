@@ -5,9 +5,11 @@
 
 Runs all gates in a fixed order and never stops early. Each gate reports pass, warn, fail or error (the gate could
 not run). The gates run in-process on the bytes read once; an earlier version ran house scripts as subprocesses.
+The wording, rules and claims gates read those bytes twice, as written and as the publisher will say them (comments
+removed, links as their text, no emphasis marks), so a phrase split in the draft is judged as the page shows it.
 A full run writes <draft>.check.json atomically, with the SHA-256 of the draft, of its input files (customer.json
 among them) and of the mseo modules that judged it. `--gate` prints one gate and writes nothing.
-The draft must be inside the workspace.
+The draft must be inside the workspace. A symbolic link at <draft>.check.json is refused, never written through.
 
 Exit codes: 0 pass (non-blocking warnings allowed) · 1 a blocking fail or warn · 3 a gate could not run
 (also when there is both a failure and an error: the gate that did not run may hide more failures).
@@ -36,11 +38,12 @@ from mseo.content import md as md_mod
 from mseo.content import recipes as recipes_mod
 from mseo.content import shapes, wording
 from mseo.content import variation as variation_mod
-from mseo.content.links import check_url, extract_urls
-from mseo.content.lint_copy import content_rules, lint_text
+from mseo.content.links import check_url, extract_urls, on_host, root_relative
+from mseo.content.lint_copy import content_rules, lint_text, phrase_findings
 from mseo.exits import EXIT_COULD_NOT_RUN, EXIT_FAIL, EXIT_OK
 from mseo.fsutil import write_json_atomic
 from mseo.fsutil import sha256_file
+from mseo import fsutil
 
 PASS, WARN, FAIL, ERROR = "pass", "warn", "fail", "error"
 BOTH, ARTICLE = ("article", "gbp"), ("article",)
@@ -84,7 +87,7 @@ class Draft:
         except Exception as exc:  # OutsideWorkspace: refuse before reading a byte
             raise CouldNotRun(str(exc)) from exc
         try:
-            data = path.read_bytes()
+            data = fsutil.read_regular(path)
             text = data.decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise CouldNotRun(f"draft {path} could not be read ({exc})") from exc
@@ -96,6 +99,11 @@ class Draft:
 
     def sidecar(self, suffix: str) -> Path:
         return sidecar(self.path, suffix)
+
+    @property
+    def published(self) -> md_mod.Published:
+        """The same bytes as the page will say them: comments gone, links as their text, no emphasis marks."""
+        return md_mod.as_published(self.text)
 
 
 def sidecar(path: Path, suffix: str) -> Path:
@@ -129,7 +137,7 @@ def gate_humanizer(draft: Draft, ws) -> GateResult:
     if not path.exists():
         return GateResult("humanizer", FAIL, True, f"no humanizer receipt; {fix}")
     try:
-        r = json.loads(path.read_text(encoding="utf-8"))
+        r = fsutil.read_regular_json(path)
         r["sha256"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return GateResult("humanizer", ERROR, True, f"receipt {path.name} unreadable ({exc})")
@@ -144,12 +152,29 @@ def gate_humanizer(draft: Draft, ws) -> GateResult:
     return GateResult("humanizer", PASS, True, f"rewritten {r.get('before')}/5 -> {r['after']}/5 by {r.get('model')}")
 
 
+# The publisher removes comments and turns emphasis marks and links into tags, so 'esti<!---->mate' and
+# 'esti**mate**' are published as one word. The text gates therefore read the draft twice: as written, and as
+# published (audit 1.3.0 N3: a split phrase passed every gate and went out whole).
+SPLIT_NOTE = " (in the text as published: a comment, a link or emphasis marks split it in the draft)"
+
+
+def on_both_texts(draft: Draft, find) -> list:
+    """`find(text)` -> [(line, message)], run on the draft as written and again as published. What only the published
+    text shows is marked as such, with its line mapped back to the draft."""
+    found = list(find(draft.text))
+    seen = {message for _, message in found}
+    published = draft.published
+    return found + [(published.line(line), message + SPLIT_NOTE)
+                    for line, message in find(published.text) if message not in seen]
+
+
 def gate_wording(draft: Draft, ws) -> GateResult:
-    found = wording.check(draft.text, wording.rules(ws))
+    banned = wording.rules(ws)
+    found = on_both_texts(draft, lambda text: [(line, f"'{hit}' -> use '{fix}'") for line, hit, fix in wording.check(text, banned)])
     if not found:
         return GateResult("wording", PASS)
-    line, hit, fix = found[0]
-    return GateResult("wording", FAIL, True, f"'{hit}' -> use '{fix}'", line)
+    line, detail = found[0]
+    return GateResult("wording", FAIL, True, detail, line)
 
 
 def gate_duplicates(draft: Draft, ws) -> GateResult:
@@ -167,7 +192,11 @@ def gate_duplicates(draft: Draft, ws) -> GateResult:
 
 def gate_rules(draft: Draft, ws) -> GateResult:
     facts = claims_mod.load_facts(ws.file("facts"))  # FactsUnavailable -> error, via run()
-    findings = lint_text(draft.text, gbp=draft.kind == "gbp", facts=facts, **content_rules(ws))
+    rules = {"gbp": draft.kind == "gbp", "facts": facts, **content_rules(ws)}
+    findings = lint_text(draft.text, **rules)
+    seen = {message for _, message in findings}
+    findings += [(level, message + SPLIT_NOTE) for level, message in phrase_findings(draft.published.text, **rules)
+                 if message not in seen]
     errors = [msg for lv, msg in findings if lv == "ERROR"]
     if errors:
         return GateResult("rules", FAIL, True, f"{len(errors)} error(s); first: {errors[0]}")
@@ -176,47 +205,70 @@ def gate_rules(draft: Draft, ws) -> GateResult:
     return GateResult("rules", PASS)
 
 
+def _spaced(phrase: str) -> str:
+    """A pattern for `phrase` with any run of whitespace (two spaces, a tab, a no-break space, a line break) between
+    its words: the page shows such a run as one space, so the phrase reads whole there."""
+    return r"\s+".join(re.escape(word) for word in phrase.split())
+
+
 def denylisted(text: str, phrases) -> list:
     """[(line, phrase)] for each banned claim stated in `text`. A negated statement ("we do not offer X") is allowed."""
     out = []
     for phrase in phrases:
-        for m in re.finditer(re.escape(phrase), text, re.I):
+        for m in re.finditer(_spaced(phrase), text, re.I):
             sentence = re.split(r"[.!?\n]", text[:m.start()])[-1]
             if not claims_mod.NEGATION_RE.search(sentence):
                 out.append((text.count("\n", 0, m.start()) + 1, phrase))
     return out
 
 
+def claim_problems(text: str, facts, patterns, denylist) -> list:
+    """[(line, message)] for each claim no fact covers and each banned claim stated in `text`."""
+    return ([(_line(text, c), f'unverified claim "{c}"') for c in claims_mod.unverified_claims(text, facts, patterns)]
+            + [(line, f'banned claim "{p}" (RULES.md item 3)') for line, p in denylisted(text, denylist)])
+
+
 def gate_claims(draft: Draft, ws) -> GateResult:
     facts = claims_mod.load_facts(ws.file("facts"))
-    rules = content_rules(ws)
-    problems = [(_line(draft.text, c), f'unverified claim "{c}"')
-                for c in claims_mod.unverified_claims(draft.text, facts, rules["claim_patterns"])]
-    problems += [(line, f'banned claim "{p}" (RULES.md item 3)')
-                 for line, p in denylisted(draft.text, ws.config["content"]["denylist_claims"])]
+    patterns, denylist = content_rules(ws)["claim_patterns"], ws.config["content"]["denylist_claims"]
+    problems = on_both_texts(draft, lambda text: claim_problems(text, facts, patterns, denylist))
     try:
-        facts_doc = json.loads(ws.file("facts").read_text(encoding="utf-8"))
+        facts_doc = fsutil.read_regular_json(ws.file("facts"))
         nouns = ws.config["content"].get("business_nouns") or claims_mod.DEFAULT_BUSINESS_NOUNS
-        shop = claims_mod.business_mismatches(draft.text, facts_doc, ws.config["business"]["brand_terms"], nouns)
+        brand = ws.config["business"]["brand_terms"]
+        shop = on_both_texts(draft, lambda text: [
+            (line, f'"{found}" does not match the business facts ({expected})')
+            for line, found, expected in claims_mod.business_mismatches(text, facts_doc, brand, nouns)])
     except (OSError, ValueError, claims_mod.FactsUnavailable) as exc:
         also = f"; also {len(problems)} claim problem(s), first: {problems[0][1]}" if problems else ""
         return GateResult("claims", ERROR, True, f"{exc}{also}")
-    problems += [(line, f'"{found}" does not match the business facts ({expected})') for line, found, expected in shop]
+    problems += shop
     if not problems:
         return GateResult("claims", PASS)
     problems.sort(key=lambda p: (p[0] is None, p[0] or 0))
     return GateResult("claims", FAIL, True, f"{len(problems)} problem(s); first: {problems[0][1]}", problems[0][0])
 
 
+SLASH_TARGET_RE = re.compile(r"\]\((/[^)\s]*)\)")  # a Markdown link target that starts with '/'
+
+
 def site_links(text: str, site: str) -> list:
-    """Absolute links on the workspace's own site plus root-relative Markdown links, resolved against the site."""
+    """Absolute links on the workspace's own site plus root-relative Markdown links, resolved against the site.
+    '//host/path' is not root-relative (links.root_relative): joined to the site it is a URL on another host."""
     host = urllib.parse.urlparse(site).hostname or ""
     urls = extract_urls(text, host) if host else []
-    for rel in re.findall(r"\]\((/[^)\s]*)\)", text):
+    for rel in SLASH_TARGET_RE.findall(text):
+        if not root_relative(rel):
+            continue
         url = urllib.parse.urljoin(site, rel)
         if url not in urls:
             urls.append(url)
     return urls
+
+
+def schemeless_host_targets(text: str) -> list:
+    """Link targets that start with '/' and still name a host: '//host/path', and '/\\host/path' as a browser reads it."""
+    return [t for t in SLASH_TARGET_RE.findall(text) if not root_relative(t)]
 
 
 def internal_links(text: str, site: str) -> list[tuple[str, str]]:
@@ -225,8 +277,7 @@ def internal_links(text: str, site: str) -> list[tuple[str, str]]:
     out = []
     for m in variation_mod.LINK_RE.finditer(variation_mod.strip_comments(text)):
         anchor, url = m.group(1), m.group(2)
-        link_host = (urllib.parse.urlparse(url).hostname or "").lower()
-        if url.startswith("/") or (host and (link_host == host or link_host.endswith("." + host))):
+        if root_relative(url) or on_host(url, host):
             out.append((anchor, url))
     return out
 
@@ -263,7 +314,16 @@ def internal_link_problem(text: str, site: str, link_paths: dict | None = None) 
 
 def gate_links(draft: Draft, ws) -> GateResult:
     site = site_of(ws)
-    results = [check_url(u) for u in site_links(draft.text, site)]
+    odd = schemeless_host_targets(draft.text)
+    if odd:  # counted as a page of the site and fetched as one before audit 1.3.0 N4; the publisher drops the link
+        return GateResult("links", FAIL, True, f"link target {odd[0]!r} names a host without a scheme; write the full "
+                          f"https:// URL, or a path on {site}", _line(draft.text, odd[0]))
+    urls = site_links(draft.text, site)
+    host = urllib.parse.urlparse(site).hostname or ""
+    off_site = [u for u in urls if not on_host(u, host)]
+    if off_site:  # never fetch another host as if it were the site
+        return GateResult("links", ERROR, True, f"{off_site[0]} is not on {site}; it was not fetched")
+    results = [check_url(u) for u in urls]
     unreachable = [r for r in results if r.get("status") is None]
     broken = [r for r in results if r.get("status") is not None and not r.get("ok")]
     if unreachable:
@@ -280,7 +340,7 @@ def gate_links(draft: Draft, ws) -> GateResult:
 
 
 def _log_entry(ws, slug: str):
-    log = json.loads(ws.file("content_log").read_text(encoding="utf-8"))
+    log = fsutil.read_regular_json(ws.file("content_log"))
     return next((a for a in reversed(log.get("articles", [])) if slug and a.get("slug") == slug), None)
 
 
@@ -345,7 +405,7 @@ def gate_faq(draft: Draft, ws) -> GateResult:
 
 def research_file(draft: Draft, ws):
     """(sidecar dict, research file path inside the workspace). Raises ValueError on an unreadable sidecar."""
-    side = json.loads(ws.contains(draft.sidecar(".research.json")).read_text(encoding="utf-8"))
+    side = fsutil.read_regular_json(ws.contains(draft.sidecar(".research.json")))
     if not isinstance(side, dict):
         raise ValueError("research sidecar must be a JSON object")
     return side, ws.path(str(side.get("file", "")))
@@ -362,7 +422,7 @@ def gate_research(draft: Draft, ws) -> GateResult:
         return GateResult("research", FAIL, True, f"research file {side.get('file')!r} not found in workspace {ws.slug}")
     if not str(side.get("used", "")).strip():
         return GateResult("research", FAIL, True, "sidecar has no 'used' item (or 'none relevant' and why)")
-    body = path.read_text(encoding="utf-8")
+    body = fsutil.read_regular_text(path)
     m = EXPIRES_RE.search(body)
     if not m:
         return GateResult("research", FAIL, True, f"{side['file']} has no expires: date")
@@ -440,7 +500,7 @@ EXIT_FOR = {PASS: EXIT_OK, FAIL: EXIT_FAIL, ERROR: EXIT_COULD_NOT_RUN}
 
 def _research_path(draft_path: Path, ws) -> Path | None:
     try:
-        side = json.loads(ws.contains(sidecar(draft_path, ".research.json")).read_text(encoding="utf-8"))
+        side = fsutil.read_regular_json(ws.contains(sidecar(draft_path, ".research.json")))
         return ws.path(str(side["file"]))
     except Exception:  # noqa: BLE001 - unreadable or outside the workspace: no research input to hash
         return None
@@ -448,7 +508,7 @@ def _research_path(draft_path: Path, ws) -> Path | None:
 
 def _safe_sha256_sidecar(ws, draft_path: Path, suffix: str) -> str | None:
     try:
-        return sha256_file(ws.contains(sidecar(draft_path, suffix)))
+        return sha256_file(ws.contains(sidecar(draft_path, suffix)), cap=fsutil.FILE_LIMIT)
     except Exception:
         return None
 
@@ -459,7 +519,7 @@ def _log_entry_hash(ws, slug: str | None) -> str | None:
     if not slug:
         return None
     try:
-        log = json.loads(ws.file("content_log").read_text(encoding="utf-8"))
+        log = fsutil.read_regular_json(ws.file("content_log"))
     except (OSError, ValueError):
         return None
     entry = next((a for a in log.get("articles", []) if a.get("slug") == slug), None)
@@ -469,10 +529,10 @@ def _log_entry_hash(ws, slug: str | None) -> str | None:
 def input_hashes(ws, draft_path: Path, slug: str | None = None) -> dict:
     """Every file a gate's verdict depends on, besides the draft and the tools: change one and the result is stale."""
     research = _research_path(draft_path, ws)
-    return {"facts.json": sha256_file(ws.file("facts")), "RULES.md": sha256_file(ws.file("rules")),
-            "customer.json": sha256_file(ws.path("customer.json")), "log_entry": _log_entry_hash(ws, slug),
+    return {"facts.json": sha256_file(ws.file("facts"), cap=fsutil.FILE_LIMIT), "RULES.md": sha256_file(ws.file("rules"), cap=fsutil.FILE_LIMIT),
+            "customer.json": sha256_file(ws.path("customer.json"), cap=fsutil.FILE_LIMIT), "log_entry": _log_entry_hash(ws, slug),
             "research_sidecar": _safe_sha256_sidecar(ws, draft_path, ".research.json"),
-            "research_file": sha256_file(research) if research else None,
+            "research_file": sha256_file(research, cap=fsutil.FILE_LIMIT) if research else None,
             "deslop_receipt": _safe_sha256_sidecar(ws, draft_path, ".deslop.json")}
 
 
@@ -497,8 +557,17 @@ def payload_for(draft: Draft, ws, gates) -> dict:
             "result": result_of(gates), "gates": [asdict(g) for g in gates]}
 
 
+def result_path(draft: Draft) -> Path:
+    """<draft>.check.json beside the draft, as named and never resolved. The draft's own path is already real and
+    inside the workspace (Draft.load), so only this last name can be a link, and write_atomic refuses one. Resolving
+    it first (ws.contains) sent the result onto whatever a planted link pointed at: customer.json, a run record
+    (audit 1.3.0 N2)."""
+    return draft.sidecar(".check.json")
+
+
 def write_result(path: Path, payload: dict) -> None:
-    """Temp file, then os.replace: a crash leaves the previous result whole, never half a file."""
+    """Temp file, then os.replace: a crash leaves the previous result whole, never half a file. A symbolic link at
+    `path` or at its temp name raises fsutil.UnsafePath; nothing is written through it."""
     write_json_atomic(path, payload)
 
 
@@ -506,7 +575,7 @@ def check_and_write(draft: Draft, ws) -> dict:
     """A full run on an already loaded draft: all gates, result file written. publish keeps the Draft so it
     publishes exactly the bytes that were checked."""
     payload = payload_for(draft, ws, run(draft, ws))
-    write_result(ws.contains(sidecar(draft.path, ".check.json")), payload)
+    write_result(result_path(draft), payload)
     return payload
 
 
@@ -536,7 +605,7 @@ def cmd_check(args, ctx) -> int:
                   "messages": _text_lines(gates, result)})
         return EXIT_FOR[result]
     payload = payload_for(draft, ws, gates)
-    target = ws.contains(sidecar(draft.path, ".check.json"))
+    target = result_path(draft)
     write_result(target, payload)
     ctx.emit({**payload, "messages": _text_lines(gates, payload["result"], target)})
     return EXIT_FOR[payload["result"]]

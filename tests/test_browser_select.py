@@ -54,7 +54,7 @@ def test_prompt_without_a_device_refuses_when_several_are_connected(root):
 
 
 def test_pull_settings_allow_selecting_but_not_broadcasting(root):
-    pull = seal.generate_pull_settings(seal.generate_settings("fx", ["fy"], root))
+    pull = seal.generate_pull_settings(seal.generate_settings("fx", root))
     for tool in ("select_browser", "list_connected_browsers"):
         assert seal.CHROME_PREFIX + tool in pull["permissions"]["allow"]
         assert seal.CHROME_PREFIX + tool not in pull["permissions"]["deny"]

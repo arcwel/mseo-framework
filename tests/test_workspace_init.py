@@ -43,17 +43,22 @@ NEVER = FX["content"]["wording"]["never"][0]
 
 
 def fx_answers():
-    """The non-secret answers for every template placeholder, in file order, taken from fx (never literals).
-    The wording.always entry is a key question: it takes two answers (the key, then its value)."""
+    """The terminal answers for every template placeholder, in file order, taken from fx (never literals).
+    cms.site is not asked (copied from business.site). The wording questions are one loop: a phrase (here fx's regex
+    in /slashes/), its replacement, then Enter to finish."""
     out = []
     for q in onboard.questions(TEMPLATE):
-        if q.path == "$.slug":
+        if q.path in ("$.slug", "$.cms.site") or q.key_of:
             continue
-        if q.key_of:
-            out += [NEVER, FX["content"]["wording"]["always"][NEVER]]
+        if q.path == "$.content.wording.never[0]":
+            out += [f"/{NEVER}/", FX["content"]["wording"]["always"][NEVER], ""]
         else:
             out.append(onboard.get_at(FX, q.path))
     return out
+
+
+CREDS = ["", "", "editor", "pw"]  # Enter = store now, Enter = site from cms.site, user, password
+SKIPS = ["", "", ""]  # the three optional keys
 
 
 def fx_answer_map():
@@ -78,7 +83,7 @@ def test_questions_follow_the_file_and_include_the_dict_key(fresh):
 
 def test_scripted_run_fills_the_config_and_stores_the_credential(fresh, root):
     kc = FakeKeychain()
-    answers = fx_answers() + ["", "editor", "app-pass-word", "", "", ""]  # site defaults to cms.site; three optional keys skipped
+    answers = fx_answers() + ["", "", "editor", "app-pass-word", "", "", ""]  # store now; site defaults to cms.site; three optional keys skipped
     p = Scripted(answers)
     result = onboard.run("fz", p, kc, out=lambda *_: None)
     assert result["status"] == "checks_failed" and result["missing"] == [], result  # config and credential done; doctor has NO lines in the fixture
@@ -96,7 +101,7 @@ def test_scripted_run_fills_the_config_and_stores_the_credential(fresh, root):
 def test_a_bad_answer_is_asked_again_with_the_rule(fresh):
     answers = fx_answers()
     answers.insert(1, "555-1234")  # a phone that fails the schema pattern, before the good one
-    p = Scripted(answers + ["", "editor", "pw", "", "", ""])
+    p = Scripted(answers + CREDS + SKIPS)
     onboard.run("fz", p, FakeKeychain(), out=lambda *_: None)
     phone_prompts = [a for a, _ in p.asked if "business.phone" in a]
     assert len(phone_prompts) == 2 and "does not match" in phone_prompts[1]
@@ -107,10 +112,10 @@ def test_quitting_midway_keeps_the_answers_and_a_rerun_asks_only_the_rest(fresh)
     result = onboard.run("fz", first, FakeKeychain(), out=lambda *_: None)
     assert result["status"] == "incomplete" and len(result["missing"]) == 14
     assert _raw(fresh)["business"]["name"] == FX["business"]["name"]
-    second = Scripted(fx_answers()[5:] + ["", "editor", "pw", "", "", ""])
+    second = Scripted(fx_answers()[5:] + CREDS + SKIPS)
     result = onboard.run("fz", second, FakeKeychain(), out=lambda *_: None)
     assert result["status"] == "checks_failed" and result["missing"] == []
-    assert len(second.asked) == 15 + 3 + 3  # 14 questions (the key one asks twice), 3 credential fields, 3 optional keys
+    assert len(second.asked) == len(fx_answers()[5:]) + len(CREDS) + len(SKIPS) and not second.answers
 
 
 def test_without_a_terminal_and_without_answers_it_exits_3_listing_the_missing_fields(fresh, capsys):
@@ -130,14 +135,14 @@ def test_set_writes_one_field_without_prompting(fresh, capsys):
 def test_answers_file_fills_everything_but_secrets(fresh, tmp_path):
     f = tmp_path / "answers.json"
     f.write_text(json.dumps(fx_answer_map()))
-    p = Scripted(["", "editor", "pw", "", "", ""])
+    p = Scripted(CREDS + SKIPS)
     result = onboard.run("fz", p, FakeKeychain(), answers_file=f, out=lambda *_: None)
     assert result["status"] == "checks_failed" and result["missing"] == [] and result["stored"] == ["mseo.fz.wordpress"]
-    assert not any("(" in a and "optional" not in a and "wordpress" not in a for a, _ in p.asked)
+    assert not any("(" in a and not any(w in a for w in ("optional", "needed", "wordpress")) for a, _ in p.asked)
 
 
 def test_optional_keys_are_written_when_given(fresh):
-    p = Scripted(fx_answers() + ["", "editor", "pw", "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdef", "", ""])
+    p = Scripted(fx_answers() + CREDS + ["1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdef", "", ""])
     onboard.run("fz", p, FakeKeychain(), out=lambda *_: None)
     assert _raw(fresh)["accounts"]["google_ads"]["scripts_sheet_id"] == "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdef"
 
@@ -157,10 +162,6 @@ def test_existing_credential_is_not_asked_again(fresh):
 
 
 # ---------------------------------------------------------------- review findings (2026-11-08)
-
-CREDS = ["", "editor", "pw"]
-SKIPS = ["", "", ""]
-
 
 def test_a_bad_slug_is_refused_before_anything_is_read_or_written(root):
     for bad in ("../evil", "fy/../fy", "FX", "x" * 40):
@@ -204,17 +205,6 @@ def test_three_bad_answers_leave_the_placeholder_and_move_on(fresh):
     assert _raw(fresh)["business"]["site"] == FX["business"]["site"]  # asked after the phone gave up
 
 
-def test_key_question_refuses_empty_and_duplicate_keys_and_keeps_the_placeholder_on_give_up(fresh):
-    answers = fx_answers()
-    i = answers.index(NEVER)  # the never[0] value; the key question follows it
-    answers[i + 1:i + 3] = ["", "x", "\\bother\\b", "v", "\\bother\\b", "v2"]  # empty key, then a duplicate of the never? no: three tries
-    p = Scripted(answers + CREDS + SKIPS)
-    result = onboard.run("fz", p, FakeKeychain(), out=lambda *_: None)
-    always = _raw(fresh)["content"]["wording"]["always"]
-    assert set(always) == {"\\bother\\b"} and always["\\bother\\b"] == "v"
-    assert result["status"] in ("ok", "checks_failed")  # no placeholder left
-
-
 def test_tokens_and_quote_round_trip():
     for key in ("plain", "with.dot", "it's", "back\\slash", "[br]", "a-b"):
         path = "$" + onboard._quote(key)
@@ -235,7 +225,7 @@ def test_a_rejected_optional_value_leaves_no_empty_parent(fresh):
     result = onboard.run("fz", p, FakeKeychain(), out=lambda *_: None)
     raw = _raw(fresh)
     assert "scripts_sheet_id" not in raw["accounts"]["google_ads"] and "site_audit" not in raw
-    assert any("scripts_sheet_id: skipped" in n for n in result["notes"])
+    assert any("scripts_sheet_id: not set" in n and "Google Ads pull" in n for n in result["notes"])
 
 
 def test_no_credential_stored_means_incomplete_and_exit_3(fresh, capsys):
@@ -250,7 +240,7 @@ def test_no_credential_stored_means_incomplete_and_exit_3(fresh, capsys):
 
 def test_the_secret_never_appears_in_any_output(fresh, capsys):
     lines = []
-    p = Scripted(fx_answers() + ["", "editor", "s3cr3t-app-pw"] + SKIPS)
+    p = Scripted(fx_answers() + ["", "", "editor", "s3cr3t-app-pw"] + SKIPS)
     result = onboard.run("fz", p, FakeKeychain(), out=lines.append)
     text = "\n".join(lines) + json.dumps(result) + capsys.readouterr().out + capsys.readouterr().err
     assert "s3cr3t-app-pw" not in text
@@ -274,3 +264,162 @@ def test_all_string_answers_from_a_terminal(fresh):
     p = Scripted([str(a) for a in fx_answers()] + CREDS + SKIPS)
     result = onboard.run("fz", p, FakeKeychain(), out=lambda *_: None)
     assert result["status"] in ("ok", "checks_failed") and result["missing"] == []
+
+
+# ---------------------------------------------------------------- First-customer v1.1.0 onboarding findings (2026-11-08)
+
+def test_no_prompt_applies_every_given_answer_even_after_an_unanswered_one(fresh):
+    """--set for a placeholder late in the file must be written even when an earlier placeholder has no answer."""
+    late = "$.accounts.ga4.id"
+    result = onboard.run("fz", onboard.NoPrompter(), FakeKeychain(), sets=[f"{late}={FX['accounts']['ga4']['id']}"],
+                         out=lambda *_: None)
+    assert _raw(fresh)["accounts"]["ga4"]["id"] == FX["accounts"]["ga4"]["id"]
+    assert late not in result["missing"] and len(result["missing"]) == 18
+
+
+def test_set_adds_an_account_source_the_template_does_not_carry(fresh):
+    """Business Profile and Open-SEO are not in the template: --set must be able to add them, schema-checked."""
+    bp, os_ = FX["accounts"]["business_profile"], FX["accounts"]["open_seo"]
+    sets = [f"$.accounts.business_profile.id={bp['id']}", f"$.accounts.open_seo.id={os_['id']}",
+            f"$.accounts.open_seo.adapter={os_['adapter']}"]
+    result = onboard.run("fz", onboard.NoPrompter(), FakeKeychain(), sets=sets, out=lambda *_: None)
+    acc = _raw(fresh)["accounts"]
+    assert acc["business_profile"] == {"id": bp["id"]}
+    assert acc["open_seo"] == {"id": os_["id"], "adapter": os_["adapter"]}
+    assert not any("not applied" in n for n in result["notes"])
+
+
+def test_a_new_account_with_a_bad_value_is_refused_and_leaves_no_empty_parent(fresh):
+    result = onboard.run("fz", onboard.NoPrompter(), FakeKeychain(), sets=["$.accounts.open_seo.adapter=nope"],
+                         out=lambda *_: None)
+    assert "open_seo" not in _raw(fresh)["accounts"]
+    assert any("open_seo.adapter: not applied" in n for n in result["notes"])
+
+
+def test_set_refuses_a_new_account_source_the_framework_does_not_pull(fresh):
+    """create=True must not turn a typo (ga5 for ga4) into a new account source."""
+    result = onboard.run("fz", onboard.NoPrompter(), FakeKeychain(), sets=["$.accounts.ga5.id=123"],
+                         out=lambda *_: None)
+    assert "ga5" not in _raw(fresh)["accounts"]
+    assert any("ga5" in n and "not applied" in n for n in result["notes"])
+
+
+# ---------------------------------------------------------------- onboarding changes (2026-11-11)
+
+def _wording_run(fresh, wording_answers, sets=()):
+    answers = fx_answers()
+    i = answers.index(f"/{NEVER}/")
+    answers[i:i + 3] = wording_answers
+    p = Scripted(answers + CREDS + SKIPS)
+    result = onboard.run("fz", p, FakeKeychain(), sets=sets, out=lambda *_: None)
+    return result, p, _raw(fresh)["content"]["wording"]
+
+
+def test_cms_site_is_copied_from_business_site_and_not_asked(fresh):
+    p = Scripted(fx_answers() + CREDS + SKIPS)
+    result = onboard.run("fz", p, FakeKeychain(), out=lambda *_: None)
+    assert result["missing"] == []
+    assert not any(a.startswith("cms.site") for a, _ in p.asked)
+    assert _raw(fresh)["cms"]["site"] == FX["business"]["site"]
+
+
+def test_wording_takes_several_plain_phrases_each_with_an_optional_replacement(fresh):
+    result, _, wording = _wording_run(fresh, ["free estimate", "complimentary estimate", "Painless", "", "#1 shop", "top-rated shop", ""])
+    assert result["missing"] == []
+    assert wording["never"] == [r"\bfree\s+estimate\b", r"\bPainless\b", r"\#1\s+shop\b"]
+    assert wording["always"] == {r"\bfree\s+estimate\b": "complimentary estimate", r"\#1\s+shop\b": "top-rated shop"}
+
+
+def test_wording_can_be_left_empty(fresh):
+    result, _, wording = _wording_run(fresh, [""])
+    assert result["missing"] == [] and wording == {"never": [], "always": {}}
+
+
+def test_wording_refuses_a_bad_regex_and_a_duplicate_and_asks_again(fresh):
+    result, p, wording = _wording_run(fresh, ["/free (estimate/", "painless", "", "Painless", "", ""])
+    assert wording["never"] == [r"\bpainless\b"]  # the regex was refused; "Painless" is the same rule (any case)
+    assert result["missing"] == []
+    asked = [a for a, _ in p.asked if a.startswith("content.wording.never")]
+    assert len(asked) == 4  # bad regex, painless, the duplicate, Enter
+
+
+def test_answers_file_can_give_several_wording_rules(fresh, tmp_path):
+    answers = {k: v for k, v in fx_answer_map().items() if not k.startswith("$.content.wording")}
+    answers["$.content.wording"] = {"never": [r"\bpainless\b", NEVER], "always": {NEVER: "complimentary estimate"}}
+    f = tmp_path / "answers.json"
+    f.write_text(json.dumps(answers))
+    result = onboard.run("fz", Scripted(CREDS + SKIPS), FakeKeychain(), answers_file=f, out=lambda *_: None)
+    assert result["missing"] == []
+    assert _raw(fresh)["content"]["wording"] == answers["$.content.wording"]
+
+
+def test_the_wordpress_credential_can_be_skipped(fresh):
+    kc = FakeKeychain()
+    p = Scripted(fx_answers() + ["n"] + SKIPS)
+    result = onboard.run("fz", p, kc, out=lambda *_: None)
+    assert result["credentials_missing"] == ["mseo.fz.wordpress"] and not kc.items
+    assert not any(h for _, h in p.asked)  # no password prompt after a skip
+    assert any("skipped" in n and "mseo secret set --workspace fz --source wordpress" in n for n in result["notes"])
+    assert not p.answers  # the optional questions were still asked
+
+
+# ---------------------------------------------------------------- init asks for everything a pull needs (2026-11-12)
+
+def test_the_template_carries_a_weekly_token_budget():
+    """doctor requires budget.weekly_tokens and init cannot ask for an integer, so the template sets a default."""
+    assert isinstance(TEMPLATE["budget"]["weekly_tokens"], int) and TEMPLATE["budget"]["weekly_tokens"] >= 1
+
+
+def test_skipping_the_ads_sheet_is_named_as_a_pull_blocker(fresh):
+    p = Scripted(fx_answers() + CREDS + SKIPS)
+    result = onboard.run("fz", p, FakeKeychain(), out=lambda *_: None)
+    assert any("scripts_sheet_id" in a and "needed" in a for a, _ in p.asked)
+    assert any("scripts_sheet_id" in n and "Google Ads pull" in n for n in result["notes"])
+
+
+def test_chrome_profile_downloads_are_pointed_at_the_inbox_when_accepted(fresh):
+    calls = []
+    setup = lambda ws: calls.append(ws.slug) or {"changed": True, "message": "set it"}  # noqa: E731
+    p = Scripted(fx_answers() + CREDS + SKIPS + [""])
+    result = onboard.run("fz", p, FakeKeychain(), profile_setup=setup, out=lambda *_: None)
+    assert calls == ["fz"] and not p.answers
+    assert result["profile"] == "set it"
+
+
+def test_chrome_profile_step_can_be_skipped_or_report_why_it_did_not_run(fresh):
+    calls = []
+    setup = lambda ws: calls.append(ws.slug) or {"changed": False, "message": "quit Chrome and run this again"}  # noqa: E731
+    skipped = onboard.run("fz", Scripted(fx_answers() + CREDS + SKIPS + ["n"]), FakeKeychain(), profile_setup=setup,
+                          out=lambda *_: None)
+    assert calls == [] and any("mseo identity profile --workspace fz" in n for n in skipped["notes"])
+    kc = FakeKeychain({("mseo.fz.wordpress", "fz"): {"site": FX["cms"]["site"], "user": "u", "app_password": "p"}})
+    blocked = onboard.run("fz", Scripted(SKIPS + [""]), kc, profile_setup=setup, out=lambda *_: None)
+    assert calls == ["fz"] and any("quit Chrome" in n for n in blocked["notes"])
+
+
+# ---------------------------------------------------------------- --unset
+
+OVERRIDE = {"email": "operator@agency.example", "chrome_profile": "Default", "allow_shared": True,
+            "temporary": True, "until": "grant lands"}
+
+
+def test_unset_removes_an_optional_field(fresh):
+    raw = _raw(fresh)
+    raw["accounts"]["google_ads"]["identity_override"] = OVERRIDE
+    (fresh / "customer.json").write_text(json.dumps(raw))
+    cli.main(["workspace", "init", "fz", "--no-prompt", "--unset", "$.accounts.google_ads.identity_override"],
+             keychain=FakeKeychain())
+    assert "identity_override" not in _raw(fresh)["accounts"]["google_ads"]
+
+
+def test_unset_refuses_a_required_field(fresh, capsys):
+    raw = _raw(fresh)
+    cli.main(["workspace", "init", "fz", "--no-prompt", "--unset", "$.business"], keychain=FakeKeychain())
+    assert _raw(fresh)["business"] == raw["business"]
+    assert "$.business: not removed" in capsys.readouterr().err
+
+
+def test_unset_of_a_missing_field_says_so(fresh, capsys):
+    cli.main(["workspace", "init", "fz", "--no-prompt", "--unset", "$.accounts.google_ads.nothing_here"],
+             keychain=FakeKeychain())
+    assert "$.accounts.google_ads.nothing_here: not removed (no such field)" in capsys.readouterr().err

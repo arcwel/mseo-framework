@@ -113,6 +113,29 @@ def test_account(root):
         workspace.open("fx").account("gmail")
 
 
+def test_account_of_a_companion_resolves_through_its_parent(root):
+    """Regression: ai_visibility has no account entry of its own; it reads the OpenSEO project's."""
+    ws = workspace.open("fx")
+    assert "ai_visibility" not in FX["accounts"]
+    assert ws.account("ai_visibility") == FX["accounts"]["open_seo"]["id"]
+
+
+def test_identity_for_a_companion_resolves_through_its_parent(root):
+    ws = workspace.open("fx")
+    assert ws.identity_for("ai_visibility") == ws.identity_for("open_seo")
+
+
+def test_account_of_a_companion_without_its_parent_names_the_parent(root):
+    from tests.conftest import edit_config
+
+    edit_config(root, "fx", lambda c: c["accounts"].pop("open_seo"))
+    ws = workspace.open("fx")
+    with pytest.raises(ConfigInvalid, match="open_seo"):
+        ws.account("ai_visibility")
+    with pytest.raises(ConfigInvalid, match="open_seo"):
+        ws.identity_for("ai_visibility")
+
+
 def test_files_resolve_through_path(root):
     ws = workspace.open("fx")
     assert ws.file("facts") == (root / "fx" / "facts.json").resolve()

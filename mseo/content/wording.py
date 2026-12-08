@@ -11,6 +11,7 @@ import re
 import sys
 
 from mseo.exits import EXIT_COULD_NOT_RUN, EXIT_FAIL, EXIT_OK
+from mseo import fsutil
 
 NO_REPLACEMENT = "different wording"
 
@@ -33,7 +34,7 @@ def cmd_wording(args, ctx) -> int:
     ws = ctx.open(args.workspace)
     path = ws.contains(args.file)
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = fsutil.read_regular_text(path, errors="replace")
     except OSError as exc:
         print(f"error: cannot read {path} ({exc}); wording check did not run", file=sys.stderr)
         return EXIT_COULD_NOT_RUN

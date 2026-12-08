@@ -20,6 +20,26 @@ ALLOWED_SCHEMES = ("http", "https")
 READ_CAP = 2 * 1024 * 1024  # bytes read from a checked page: enough to settle the status, never the whole site
 
 
+def root_relative(target: str) -> bool:
+    """True for a link target that is a path on the site itself ('/estimate/'). '//host/path' is a URL on another
+    host (protocol-relative), and a browser reads '/\\host/path' the same way, so neither is a path on the site
+    (audit 1.3.0 N4)."""
+    return target.startswith("/") and not target.startswith(("//", "/\\"))
+
+
+def on_host(url: str, host: str) -> bool:
+    """True when `url` is on `host` or one of its subdomains. A URL with a backslash never is: Python reads
+    'https://other\\@host/' as `host`, a browser as `other`."""
+    if not host or "\\" in url:
+        return False
+    try:
+        found = (urllib.parse.urlparse(url).hostname or "").lower()
+    except ValueError:  # an unclosed '[' in the host
+        return False
+    host = host.lower()
+    return found == host or found.endswith("." + host)
+
+
 def extract_urls(text: str, only_domain: str | None = None) -> list[str]:
     """Unique URLs in first-seen order, trailing punctuation trimmed."""
     seen, out = set(), []
@@ -28,7 +48,7 @@ def extract_urls(text: str, only_domain: str | None = None) -> list[str]:
         host = urllib.parse.urlparse(url).hostname or ""
         if host in SKIP_HOSTS:
             continue
-        if only_domain and not (host == only_domain or host.endswith("." + only_domain)):
+        if only_domain and not on_host(url, only_domain):
             continue
         if url not in seen:
             seen.add(url)

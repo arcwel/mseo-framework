@@ -34,7 +34,7 @@ def ws(root):
 
 def test_the_job_runs_the_after_step_with_the_iso_week(ws):
     seen = []
-    out = _job(ws, Pulls(ws), after=lambda w, week: seen.append((w.slug, week)))
+    out = _job(ws, Pulls(ws), after=lambda w, week, **kw: seen.append((w.slug, week)))
     assert out["status"] == "ok"
     assert seen == [("fx", "2026-W44")]
 
@@ -44,12 +44,12 @@ def test_the_after_step_gets_the_week_even_when_the_job_derived_it(ws, monkeypat
     seen = []
     weekly.run_job(ws, week=None, job_id=outcome.new_job_id(now=NOW), now=NOW, pulls=Pulls(ws).table(["open_seo"]),
                    identity_check=lambda w, **kw: {"status": "ok", "run_id": None, "results": {"open_seo": "ok"}},
-                   after=lambda w, week: seen.append(week))
+                   after=lambda w, week, **kw: seen.append(week), seal_check=lambda w, scope: [], migrate=lambda w: False)
     assert seen == ["2026-W44"]
 
 
 def test_a_crash_in_the_after_step_never_loses_the_outcome(ws):
-    def boom(w, week):
+    def boom(w, week, **kw):
         raise RuntimeError("shadow baseline missing")
 
     out = _job(ws, Pulls(ws), after=boom)
@@ -62,15 +62,17 @@ def test_the_child_passes_assemble_and_compare_as_the_after_step():
     assert "after=weekly.assemble_and_compare" in inspect.getsource(child.main)
 
 
-def test_assemble_and_compare_writes_the_week_file_and_the_shadow_verdict(ws, monkeypatch):
-    from mseo import shadow, week
+def test_assemble_and_compare_writes_the_week_file_the_shadow_verdict_and_the_report(ws, monkeypatch):
+    from mseo import shadow, week, week_report
 
     calls = []
     monkeypatch.setattr(week, "assemble", lambda w, wk, **kw: calls.append(("assemble", wk)) or {"sources": {}})
     monkeypatch.setattr(shadow, "compare", lambda w, wk, **kw: calls.append(("compare", wk)) or {"status": "incomplete"})
+    monkeypatch.setattr(week_report, "report", lambda w, wk, **kw: calls.append(("report", wk)) or "# week\n")
     out = weekly.assemble_and_compare(ws, "2026-W44")
-    assert calls == [("assemble", "2026-W44"), ("compare", "2026-W44")]
-    assert out == {"week": "2026-W44", "shadow": "incomplete"}
+    assert calls == [("assemble", "2026-W44"), ("compare", "2026-W44"), ("report", "2026-W44")]
+    assert out == {"week": "2026-W44", "shadow": "incomplete", "analysis": "ok", "report_text": "# week\n"}
+    assert ws.path("data", "weeks", "2026-W44.report.md").read_text() == "# week\n"
 
 
 # ------------------------------------------------------------------ plan v2 section 2: a second industry runs on the same code
@@ -83,7 +85,7 @@ from mseo import cli
 from mseo.content import check, claims, md
 from mseo.content.lint_copy import lint_text
 from mseo.exits import EXIT_OK
-from tests.conftest import FRAMEWORK, FX, FY
+from tests.conftest import FRAMEWORK, FX, FY, approve_draft_for_tests
 
 TODAY = dt.date(2026, 11, 7)
 OK_URL = {"status": 200, "ok": True, "final": None}
@@ -106,6 +108,7 @@ def test_the_dental_workspace_passes_every_article_gate(fy):
 
 
 def test_the_dental_workspace_publishes_in_dry_run(fy, monkeypatch):
+    approve_draft_for_tests(fy.root.parent, "fy", fy.root / "drafts" / "good_article.md", "article", "chipped-tooth")
     code = cli.main(["publish", str(fy.root / "drafts" / "good_article.md"), "--workspace", "fy", "--kind", "article",
                      "--slug", "chipped-tooth", "--approved", "T 2026-11-07", "--dates-confirmed", "--dry-run"],
                     keychain=FakeKeychain())
@@ -317,22 +320,29 @@ def test_a_planted_sidecar_link_cannot_redirect_content_new(root):
     assert fy_config.read_text() == before
 
 
-# ------------------------------------------------------------------ pentest finding 3: the approval signs the rows the script receives
+# ------------------------------------------------------------------ pentest finding 3: the approval binds what is applied
 
-def test_approval_binds_the_exact_script_rows(root, monkeypatch, tmp_path):
+def test_approval_binds_the_exact_change(root, monkeypatch, tmp_path):
+    """batch/2: the decision carries the item hash over {type, target, before, after} (resource names included) and
+    the batch content hash, so a widened negative is refused even when every hash the agent can reach is recomputed."""
     from mseo.ads import batch as batch_mod
 
-    monkeypatch.setenv("MSEO_APPROVALS_DIR", str(tmp_path / "approvals"))
+    class Tty:
+        def isatty(self):
+            return True
+
     ws = workspace.open("fx", keychain=FakeKeychain())
-    item = {"n": 1, "type": "negative_keyword", "target": {"campaign": "Campaign A", "text": "repair kit", "match_type": "exact"},
-            "before": None, "after": "[repair kit]", "evidence": [], "expected_metric": "cost", "status": "proposed", "item_hash": ""}
+    camp = "customers/1234567890/campaigns/101"
+    item = {"n": 1, "type": "negative_keyword", "target": {"campaign": "Campaign A", "text": "repair kit", "match_type": "exact",
+            "campaigns": [{"name": "Campaign A", "resource_name": camp}]}, "before": None, "after": "[repair kit]",
+            "evidence": [], "expected_metric": "cost", "status": "proposed", "appliable": True, "item_hash": ""}
     item["item_hash"] = batch_mod.item_hash(item)
     batch_id = "20261102T090000Z-fx-ab13"
-    batch = {"schema_version": "mseo.batch/1", "batch_id": batch_id, "workspace": "fx", "week": "2026-W44",
+    batch = {"schema_version": "mseo.batch/2", "batch_id": batch_id, "workspace": "fx", "week": "2026-W44",
              "created": "2026-11-02T09:00:00Z", "items": [item]}
     batch_mod.save_batch(ws, batch)
-    rec = batch_mod.approve(ws, batch_id, [1], by="Op", require_tty=False)
-    assert rec["rows"][0]["match_type"] == "exact" and rec["rows_sha256"]
+    rec = batch_mod.approve(ws, batch_id, [1], by="Op", stdin=Tty(), confirm=lambda lines: True)
+    assert rec["decisions"][0]["item_hash"] == item["item_hash"] and "rows" not in rec
     # an agent widens the negative after approval and recomputes every hash it can reach
     saved = batch_mod.load_batch(ws, batch_id)
     saved["items"][0]["target"]["match_type"] = "broad"

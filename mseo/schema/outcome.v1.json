@@ -8,7 +8,7 @@
                "identity_check", "identity_shared", "usage", "error"],
   "properties": {
     "schema_version": {"const": "mseo.outcome/1"},
-    "job_id": {"type": "string", "pattern": "^\\d{8}T\\d{6}Z-weekly-[0-9a-f]{4}$"},
+    "job_id": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z-(weekly|monthly|test|delivery)-[0-9a-f]{4}\\Z"},
     "workspace": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
     "status": {"enum": ["ok", "partial", "refused", "not_run", "killed", "failed"]},
     "scheduled_for": {"type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"},
@@ -18,6 +18,36 @@
     "identity_check": {"type": "object", "additionalProperties": {"type": "string"}},
     "identity_shared": {"type": "boolean"},
     "usage": {"type": ["object", "null"]},
-    "error": {"type": ["string", "null"]}
+    "error": {"type": ["string", "null"]},
+    "sources": {"type": "object", "propertyNames": {"pattern": "^(_job|[a-z0-9_]+)$"}, "additionalProperties": {
+      "enum": ["identity_mismatch", "login_expired", "agent_login", "browser_not_connected", "identity_unconfirmed", "account_unproven",
+               "no_access", "page_changed", "config_mismatch", "agent_error", "crash", "budget_exceeded", "unchecked",
+               "degraded", "seal_blocked", "not_run", "killed", "child_crashed", "after_step_failed",
+               "api_auth_failed", "api_no_access", "precheck_failed", "stale_required", "fallback_used", "api_unavailable",
+               "report_held", "report_email_failed", "keychain_locked"]}},
+    "job_detail": {"type": "object", "additionalProperties": false, "required": ["source", "detail"],
+                   "properties": {"source": {"type": "string", "pattern": "^[a-z0-9_]+$"},
+                                  "detail": {"type": ["string", "null"]},
+                                  "relogin": {"type": ["string", "null"], "maxLength": 200,
+                                              "pattern": "^mseo [A-Za-z0-9 _.=-]+$",
+                                              "not": {"type": "string", "pattern": "\\n"}},
+                                  "newest": {"type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                                             "not": {"type": "string", "pattern": "\\n"}}}},
+    "month": {"type": "string", "pattern": "^\\d{4}-\\d{2}$"},
+    "todo": {"type": "integer", "minimum": 0},
+    "report_email": {"type": "string", "maxLength": 300},
+    "delivery": {"type": "object", "additionalProperties": false, "required": ["status", "at"],
+                 "properties": {
+                   "status": {"enum": ["waiting", "ready", "held", "sent", "not_sent", "unknown", "test_sent"]},
+                   "held_for": {"enum": ["missing_sources", "sentences_refused", "gate_refused", "agent_failed",
+                                         "seal_blocked", null]},
+                   "at": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"},
+                   "as_of": {"type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+                   "why": {"type": ["string", "null"], "maxLength": 300},
+                   "recipients": {"type": ["integer", "null"], "minimum": 0},
+                   "approval": {"type": ["string", "null"], "pattern": "^[0-9a-f]{12}$"},
+                   "message_id": {"type": ["string", "null"], "maxLength": 200},
+                   "test": {"type": "boolean"},
+                   "corrects": {"type": ["string", "null"], "maxLength": 200}}}
   }
 }

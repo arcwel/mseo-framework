@@ -20,6 +20,7 @@ from pathlib import Path
 import mseo
 from mseo.exits import EXIT_COULD_NOT_RUN, EXIT_OK
 from mseo.workspace import WorkspaceError
+from mseo import fsutil
 
 FRAMEWORK_ROOT = Path(mseo.__file__).resolve().parents[1]
 RECIPES_PATH = FRAMEWORK_ROOT / "templates" / "posts" / "recipes.json"
@@ -107,7 +108,7 @@ def distance(a, b) -> float:
 
 def read_log(log_path) -> dict:
     try:
-        return json.loads(Path(log_path).read_text(encoding="utf-8"))
+        return fsutil.read_regular_json(Path(log_path))
     except (OSError, ValueError) as exc:
         raise RecipeError(f"content log {log_path} could not be read ({exc})") from exc
 

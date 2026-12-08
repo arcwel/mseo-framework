@@ -1,0 +1,23 @@
+{
+  "rows": [
+    {
+      "keys": [
+        "usa"
+      ],
+      "clicks": 8,
+      "impressions": 190,
+      "ctr": 0.042105263157894736,
+      "position": 6.0
+    },
+    {
+      "keys": [
+        "can"
+      ],
+      "clicks": 0,
+      "impressions": 10,
+      "ctr": 0.0,
+      "position": 30.0
+    }
+  ],
+  "responseAggregationType": "byProperty"
+}

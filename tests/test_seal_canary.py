@@ -12,9 +12,9 @@ def test_seal_creates_the_canary_folder_and_denies_it(root):
     w = workspace.open("fx", keychain=FakeKeychain())
     res = seal.seal(w, sync=None)
     assert (root / seal.CANARY_DIR).is_dir()
-    assert res.record["siblings"] == [seal.CANARY_DIR]
-    deny = (root / "fx" / ".claude" / "settings.json").read_text()
-    assert seal.CANARY_DIR in deny
+    assert "siblings" not in res.record
+    settings = (root / "fx" / ".claude" / "settings.json").read_text()
+    assert seal.CANARY_DIR not in settings and f'"{root}"' in settings  # the root deny covers it unnamed
 
 
 def test_live_test_prefers_a_real_workspace_then_the_canary(root):

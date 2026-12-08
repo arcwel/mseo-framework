@@ -44,14 +44,21 @@ def test_script_header_states_the_trust_boundary_and_the_layout(root):
     with_sheet(root, "fx")
     text = script.render(workspace.open("fx", keychain=FakeKeychain()))["script"]
     head = " ".join(text[:text.index("var SHEET_ID")].replace("\n *", " ").split())  # comment lines re-flowed
-    assert "checks no approval record" in head and "the Sheet tab is the gate" in head  # C: not "whose batch has an approval record"
     assert "Auction insights" in head and "no GAQL view" in head  # J
     assert "FIRST sheet" in head and "gid 0" in head  # E
     assert 'setNumberFormat("@")' in text and text.index('setNumberFormat("@")') < text.index("range.setValues(all)")  # A
-    assert "batch#n#campaign" in head and 'indexOf("failed:") !== 0' in text  # C: idempotency key and retry
     assert "change_event.campaign FROM change_event" in text and "campaign.name FROM change_event" not in text  # D
     assert "try {\n      t = builders[name](period);" in text and "_errors" in text  # D: every builder guarded
-    assert 'replace(/\\\\/g, "\\\\\\\\").replace(/\'/g' in text  # L7: backslash before quote
-    assert "isExplicitlyShared()" in text  # L8
-    assert "ad_group.name = " in text and "getMatchType()" in text  # C: pause by ad group and match type
-    assert text.count("writeTable_(") >= 4  # tables, applied_log, _errors, manifest
+    assert "campaign_budget.explicitly_shared" in text  # L8: the budgets table says which budget is shared
+    assert text.count("writeTable_(") >= 3  # tables, _errors, manifest
+
+
+def test_the_script_only_reports_and_changes_nothing(root):
+    """Design §7: Ads changes go through the API; the script keeps its reporting tables for the Sheet fallback."""
+    with_sheet(root, "fx")
+    text = script.render(workspace.open("fx", keychain=FakeKeychain()))["script"]
+    head = " ".join(text[:text.index("var SHEET_ID")].replace("\n *", " ").split())
+    assert "only reports" in head and "mseo actions apply" in head
+    for gone in ("applyOne_", "applyApproved_", "var APPLY", "APPROVED", "applied_log", ".pause()", "setAmount(",
+                 "createNegativeKeyword("):
+        assert gone not in text, gone

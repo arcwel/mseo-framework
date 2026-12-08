@@ -1,0 +1,23 @@
+{
+  "rows": [
+    {
+      "keys": [
+        "bumper repair"
+      ],
+      "clicks": 6,
+      "impressions": 120,
+      "ctr": 0.05,
+      "position": 4.2
+    },
+    {
+      "keys": [
+        "paint match"
+      ],
+      "clicks": 2,
+      "impressions": 80,
+      "ctr": 0.025,
+      "position": 9.75
+    }
+  ],
+  "responseAggregationType": "byProperty"
+}

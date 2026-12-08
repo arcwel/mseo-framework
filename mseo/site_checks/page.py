@@ -65,7 +65,7 @@ def check_page(url: str, status: int, headers: dict, body: str, *, kind: str, sc
     if "viewport" not in page.metas:
         out.append(finding("warn", "viewport meta", url, "no <meta name=viewport>"))
 
-    missing_alt = [i["src"] or "(no src)" for i in page.images if not (i["alt"] or "").strip()]
+    missing_alt = list(dict.fromkeys(i["src"] or "(no src)" for i in page.images if not (i["alt"] or "").strip()))
     if missing_alt:
         out.append(finding("fail", "image alt text", url, f"{len(missing_alt)} image(s) without alt: "
                                                           + ", ".join(missing_alt[:5])))

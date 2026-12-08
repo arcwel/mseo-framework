@@ -338,3 +338,11 @@ def test_a_page_that_breaks_the_parser_is_a_finding_not_a_crash(root, monkeypatc
     monkeypatch.setattr(page_mod, "check_page", boom)
     out = site.audit(ws, fetch=fetch, pages=[])
     assert any(f["check"] == "page parses" and f["level"] == "fail" for f in out["findings"])
+
+
+def test_alt_text_counts_and_lists_each_image_once(root):
+    home = page_html(f"{SITE}/", imgs=(("logo.png", None), ("logo.png", ""), ("a.jpg", None), ("b.jpg", "Bumper"),
+                                       ("logo.png", None)))
+    report = site_mod.audit(_ws(), fetch=good_site(**{f"{SITE}/": (200, {}, home)}), today=TODAY_AUDIT)
+    detail = by_check(report, "image alt text")[0]["detail"]
+    assert detail.startswith("2 image(s) without alt") and detail.count("logo.png") == 1 and "a.jpg" in detail

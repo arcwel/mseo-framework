@@ -13,14 +13,16 @@ import sys
 _LOG = os.environ.get("MSEO_AUDIT_LOG")
 _FD = os.open(_LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600) if _LOG else None
 _EVENTS = {"open", "os.listdir", "os.scandir", "subprocess.Popen", "os.chdir", "os.rename", "os.remove", "os.mkdir",
-           "shutil.copyfile", "shutil.rmtree", "os.replace"}
+           "shutil.copyfile", "shutil.rmtree", "os.replace", "socket.connect", "socket.getaddrinfo"}
 
 
 def _hook(event, args):
     if _FD is None or event not in _EVENTS:
         return
     try:
-        if event == "subprocess.Popen":
+        if event.startswith("socket."):  # a real connection or name lookup: no isolation case may make one
+            rec = {"event": event, "address": str(args[1] if event == "socket.connect" else args[0])}
+        elif event == "subprocess.Popen":
             rec = {"event": event, "executable": str(args[0]), "argv": [str(a) for a in (args[1] or [])], "cwd": os.getcwd()}
         else:
             first = args[0] if args else None
@@ -70,7 +72,17 @@ if _KEYCHAIN:
         items[_key(service, account)] = payload
         _save(items)
 
+    def delete(self, service, account):
+        items = _load()
+        found = items.pop(_key(service, account), None) is not None
+        _save(items)
+        return found
+
+    def probe_read(self, service, account):  # the run-start lock probe: an unlocked file keychain answers
+        return None
+
     _secrets.Keychain.exists, _secrets.Keychain.get, _secrets.Keychain.set = exists, get, set_
+    _secrets.Keychain.delete, _secrets.Keychain.probe_read = delete, probe_read
 
 # 3. No network in an isolation case: WordPress and link checks answer from memory. Also test code only.
 if os.environ.get("MSEO_FAKE_NET"):
@@ -99,3 +111,63 @@ if os.environ.get("MSEO_FAKE_NET"):
     _wp.fetch_published = lambda site: [{"id": 1, "slug": "a", "date": "2026-11-01T09:00:00", "status": "publish",
                                          "title": {"rendered": "A"}, "content": {"rendered": "B"}, "link": site + "/a/"}]
     _check.check_url = _links.check_url = _publish.check_url = _ok
+
+    # 4. No `claude` CLI either: `mseo doctor` asks it for the agent's login status (mseo.agent_login). Signed in.
+    import subprocess as _subprocess
+
+    import mseo.agent_login as _agent_login
+
+    #    `claude --version` (the seal records it and needs a recent one) answers a fixed recent version.
+    _agent_login.RUNNER = lambda argv, *, env, timeout: _subprocess.CompletedProcess(
+        argv, 0, "2.1.310 (Claude Code)" if argv[1:] == ["--version"] else '{"loggedIn": true}', "")
+
+# 5. Approval records go to the case's own folder. Production code takes the location from nowhere but the operator's
+#    home (no variable moves it), so this test-only hook replaces the function.
+_APPROVALS = os.environ.get("MSEO_FAKE_APPROVALS")
+if _APPROVALS:
+    import pathlib as _pathlib
+
+    import mseo.ads.batch as _batch
+
+    _batch.approvals_dir = lambda: _pathlib.Path(_APPROVALS)
+
+# 5b. Seal signing: the setting file and the markers live in the case's own folder, not the operator's ~/.config/mseo.
+_SIGNING = os.environ.get("MSEO_FAKE_SIGNING")
+if _SIGNING:
+    import pathlib as _pathlib
+
+    import mseo.signing as _signing
+
+    _signing.marker_dir = lambda: _pathlib.Path(_SIGNING) / "signing-markers"
+    _signing.settings_file = lambda: _pathlib.Path(_SIGNING) / "mseo.toml"
+
+    # 5c. The record ledger (~/.config/mseo/ledger) likewise lives in the case's own folder.
+    import mseo.ledger as _ledger
+
+    _ledger.root = lambda: _pathlib.Path(_SIGNING) / "record-ledger"
+
+    # ... and in the weekly job's child, which `run weekly` starts as another process without this hook: it gets
+    # only tests/child_hook, which moves the ledger and nothing else.
+    import mseo.runner.wrap as _wrap
+
+    _real_supervise = _wrap.supervise
+
+    def _supervise(argv, *, env=None, keep=(), **kw):
+        env = {**(os.environ if env is None else env),
+               "PYTHONPATH": str(_pathlib.Path(__file__).resolve().parent.parent / "child_hook"),
+               "MSEO_TEST_LEDGER": str(_pathlib.Path(_SIGNING) / "record-ledger")}
+        return _real_supervise(argv, env=env, keep=(*keep, "PYTHONPATH"), **kw)
+
+    _wrap.supervise = _supervise
+
+
+# 6. Nothing an isolation case does may reach the network (audit 2026-11-22 L2). Whatever the fakes above do not
+#    answer (the site audit's own fetches) fails here, in-process, the way an unresolvable host does: no real lookup,
+#    no socket, and the same result on every machine.
+if os.environ.get("MSEO_FAKE_NET"):
+    import socket as _socket
+
+    def _no_lookup(host, *args, **kwargs):
+        raise _socket.gaierror(8, f"no network in an isolation case (lookup of {host})")
+
+    _socket.getaddrinfo = _no_lookup

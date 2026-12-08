@@ -163,3 +163,44 @@ def test_covered_uses_wp_posts_too(fx):
                                                                  "impressions": 10, "ctr": 0.1, "position": 3}])})
     out = topics.shortlist(fx, W, on=dt.date.fromisoformat(TODAY))
     assert out["topics"] == [] and "covered by" in out["dropped"][0]["why"]
+
+
+def test_query_text_is_one_line_without_the_asking_as_tag():
+    """Search Console shows AI-style queries with a persona tag and wrapped lines; the topic is the question only."""
+    q = "where can i find a good body shop in springfield, ca? asking as: nearby \nrepair seeker"
+    assert topics.clean_query(q) == "where can i find a good body shop in springfield, ca?"
+    assert topics.clean_query("how much  labor\ntime") == "how much labor time"
+
+
+def test_a_brand_written_with_and_instead_of_ampersand_is_still_the_brand():
+    assert topics.is_brand("k and k body works", [r"\bk ?& ?k\b"])
+    assert topics.is_brand("k&k body works downtown", [r"\bk and k\b"])
+    assert not topics.is_brand("bumper and fender repair", [r"\bk ?& ?k\b"])
+
+
+def test_a_rare_question_does_not_outrank_a_searched_service(fx):
+    """A question seen once or twice is noise next to a service query with real impressions; it drops to the
+    service group, ordered by impressions, unless Open-SEO tracks it."""
+    rows = QUERIES + [
+        {"query": "can you tell me about the owner", "clicks": 0, "impressions": 1, "ctr": 0, "position": 3.0},
+        {"query": "what is the best paint for a classic car? asking as: hobbyist", "clicks": 0, "impressions": 2,
+         "ctr": 0, "position": 9.0},
+    ]
+    make_run(fx, "search_console", {"queries.csv": (SC_FIELDS, rows)})
+    make_run(fx, "open_seo", {"rankings.csv": (RANK_FIELDS, RANKS)}, minute=5)
+    out = topics.shortlist(fx, W, on=dt.date.fromisoformat(TODAY))
+    by = {t["query"]: t for t in out["topics"]}
+    assert by["can you tell me about the owner"]["class"] == 1
+    assert by["what is the best paint for a classic car?"]["title"] == "What is the best paint for a classic car?"
+    order = [t["query"] for t in out["topics"]]
+    assert order.index(f"paintless dent removal {CITY.lower()}") < order.index("can you tell me about the owner")
+    assert out["topics"][0]["query"] == "how long does a bumper repair take"
+
+
+def test_an_unspaced_ampersand_brand_term_matches_and():
+    assert topics.is_brand("a and b auto", [r"\ba&b\b"])
+    assert topics.is_brand("a and b auto", [r"\ba & b\b"])
+
+
+def test_only_a_trailing_persona_tag_after_a_question_is_removed():
+    assert topics.clean_query("who is asking as: x") == "who is asking as: x"

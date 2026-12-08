@@ -23,6 +23,7 @@ from pathlib import Path
 from mseo.exits import EXIT_COULD_NOT_RUN, EXIT_FAIL, EXIT_OK
 from mseo.fsutil import sha256_file, write_json_atomic
 from mseo.run import record as run_record
+from mseo import fsutil
 
 HEADER_RE = re.compile(r"^#[\w.-]+\.capture/\d+ (\{.*\})\s*$")
 OK, WRONG, UNVERIFIED = "ok", "wrong_account", "unverified_account"
@@ -70,7 +71,7 @@ def _text(value) -> str | None:
 
 
 def read_capture(path: Path) -> tuple[dict, list]:
-    text = path.read_text(encoding="utf-8")
+    text = fsutil.read_regular_text(path)
     first, _, rest = text.partition("\n")
     m = HEADER_RE.match(first)
     if not m:
@@ -86,12 +87,12 @@ def verify_dir(ws, run_dir: Path, source: str) -> tuple[int, dict]:
     captures, problems = [], []
     for path in sorted(p for p in run_dir.iterdir() if p.is_file() and not p.name.endswith(".run.json")):
         try:
-            ws.contains(path)  # a symlink out of the workspace is never read
+            real = ws.contains(path)  # a symlink out of the workspace is never read; one inside is read at its target
         except Exception as exc:  # noqa: BLE001 - OutsideWorkspace
             problems.append(f"{path.name}: {exc}; skipped")
             continue
         try:
-            meta, rows = read_capture(path)
+            meta, rows = read_capture(real)
         except (CaptureError, OSError, UnicodeDecodeError) as exc:
             problems.append(str(exc))
             continue

@@ -1,4 +1,4 @@
-"""mseo content check: one group per gate, then whole-run behavior (ported from the legacy test_jj_check.py).
+"""mseo content check: one group per gate, then whole-run behavior (ported from the legacy per-customer check tests).
 
 Runs on a fresh copy of fx. Each test edits one file so the change that moves a gate is visible. The network is never
 touched: check_url is replaced, today is pinned.

@@ -23,6 +23,7 @@ from pathlib import Path
 from mseo import doctor
 from mseo.exits import EXIT_COULD_NOT_RUN, EXIT_OK
 from mseo.fsutil import write_atomic, write_json_atomic
+from mseo import fsutil
 
 MIN_PROMPTS = 10  # below this the set is topped up from the newest articles' headings
 GENERATED_MAX = 5
@@ -46,7 +47,7 @@ def _host(url: str) -> str:
 def generated_prompts(ws, limit: int = GENERATED_MAX) -> list[str]:
     """Questions from the newest articles' headings (the wp_posts titles), newest first."""
     try:
-        posts = json.loads(ws.file("wp_posts").read_text(encoding="utf-8"))
+        posts = fsutil.read_regular_json(ws.file("wp_posts"))
     except (OSError, ValueError, KeyError):
         return []
     posts = sorted((p for p in posts if isinstance(p, dict) and p.get("title")), key=lambda p: str(p.get("date", "")), reverse=True)
@@ -89,7 +90,7 @@ def validate_answers(data) -> list[dict]:
 
 def _is_profile(url: str) -> bool:
     host, path = _host(url), urllib.parse.urlparse(url).path.lower()
-    return host in PROFILE_HOSTS or (host.startswith("google.") and (path.startswith("/maps") or path.startswith("/local")))
+    return host in PROFILE_HOSTS or (host.startswith("google.") and path.startswith(("/maps", "/local")))
 
 
 def score_answer(answer: dict, site_host: str, competitor_hosts: set[str], name: str) -> dict:
@@ -143,7 +144,7 @@ def trend(ws, current_month: str) -> list[dict]:
         if path.stem >= current_month:
             continue
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = fsutil.read_regular_json(path)
             overall = data["scores"]["overall"]
         except (OSError, ValueError, KeyError, TypeError):
             continue
@@ -197,6 +198,9 @@ def answers_from_command(ws, command: str, *, runner=subprocess_runner) -> list[
     argv = shlex.split(command)
     if not argv:
         raise AnswersInvalid(f"{CMD_ENV} is empty")
+    if Path(argv[0]).name == "claude":  # one spawn point: mseo builds no claude command outside its approved sites
+        raise AnswersInvalid(f"{CMD_ENV} may not run claude: a Claude agent there would have tools and the "
+                             "Keychain in reach; use another AI check command or give --answers FILE")
     try:
         out = runner(argv, json.dumps(prompt_set(ws)))
     except (OSError, subprocess.SubprocessError) as exc:
@@ -221,7 +225,7 @@ def cmd_run(args, ctx) -> int:
     command = os.environ.get(CMD_ENV)
     try:
         if args.answers:
-            answers = validate_answers(json.loads(ws.contains(args.answers).read_text(encoding="utf-8")))
+            answers = validate_answers(fsutil.read_regular_json(ws.contains(args.answers)))
         elif command:
             answers = answers_from_command(ws, command)
         else:

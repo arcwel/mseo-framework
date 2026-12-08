@@ -4,8 +4,10 @@ Collects every x-identifying value from every workspace under MSEO_WORKSPACES pl
 and searches the repo's tracked files for them (and, with --history, every commit's patch).
 
 Matching: literal, case-insensitive, on word boundaries; values under 4 characters are skipped. Phone numbers and
-account IDs are compared as digits, only at 7 or more digits. URL values also match their bare host. Regex fields
+account IDs are compared as digits, only at 7 or more digits; a phone stored with the +1 country code is also
+searched for without it. URL values also match their bare host. Regex fields
 (business.brand_terms) are not matched. Fixed patterns are flagged too: US phone shapes and street-address shapes.
+Each line is read as written and with HTML entities, backslash escapes (JSON, code) and URL encoding decoded.
 Out of scope: tests/workspaces/, any validation/ folder, and lint/allow.txt.
 
 lint/allow.txt: one entry per line, `<path>:<line or *> <value> # <reason>`; the reason is required.
@@ -14,20 +16,22 @@ Exit 0 clean, 1 hits found, 3 the lint could not run.
 
 from __future__ import annotations
 
-import json
+import html
 import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from mseo import workspace as workspace_mod
 from mseo.exits import EXIT_COULD_NOT_RUN, EXIT_FAIL, EXIT_OK
+from mseo import fsutil
 
 MIN_CHARS = 4
 MIN_DIGITS = 7
 DIGIT_FIELDS = re.compile(r"^(business\.phone|accounts\.[^.]+\.id)$")
+PHONE_FIELD, US_CODE, US_DIGITS = "business.phone", "+1", 10
 SKIP_FIELDS = re.compile(r"^business\.brand_terms")
 ALLOW_FILE = "lint/allow.txt"
 FIXED_PATTERNS = {
@@ -37,6 +41,10 @@ FIXED_PATTERNS = {
         r"(?:Road|Rd|Street|St|Avenue|Ave|Boulevard|Blvd|Drive|Dr|Lane|Ln|Way|Highway|Hwy|Court|Ct|Place|Pl|Parkway|Pkwy)\b"),
 }
 DIGIT_RUN = re.compile(r"\+?\d[\d\s().-]{5,}\d")
+# one escape with any number of backslashes (JSON inside JSON); surrogate halves are left as written
+ESCAPE = re.compile(r"""(?<!\\)\\+(?:u(?![dD][89a-fA-F])([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([bfnrt])|([/"']))""")
+HUGE_REFERENCE = re.compile(r"&#[0-9]{20,};?")  # no character has this number, and int() refuses very long ones
+DECODE_PASSES = 3  # an entity inside a URL inside an attribute, or text escaped twice
 
 
 class LintError(Exception):
@@ -60,6 +68,9 @@ class Report:
     @property
     def code(self) -> int:
         return EXIT_FAIL if self.hits else EXIT_OK
+
+
+PLACEHOLDER = re.compile(r"^<[^<>]*>$")  # a bare template placeholder, never markup like <b>..</b>
 
 
 def framework_root() -> Path:
@@ -86,10 +97,17 @@ def _workspace_configs(roots: list[Path]) -> list[tuple[str, dict]]:
             if not cfg.is_file():
                 continue
             try:
-                out.append((folder.name, json.loads(cfg.read_text(encoding="utf-8"))))
+                out.append((folder.name, fsutil.read_regular_json(cfg)))
             except (OSError, ValueError) as exc:
                 raise LintError(f"{cfg} could not be read ({exc})") from exc
     return out
+
+
+def _national(generic: str, value: str, digits: str) -> tuple[str, ...]:
+    """The ten national digits of a phone stored with the +1 country code, so the same number written without the
+    code is found too (audit 2026-12-06, e164-phone-missed-by-export). () for anything else."""
+    plus_one = generic == PHONE_FIELD and value.strip().startswith(US_CODE) and len(digits) == US_DIGITS + 1
+    return (digits[1:],) if plus_one else ()
 
 
 def needles(roots: list[Path]) -> list[Needle]:
@@ -98,8 +116,8 @@ def needles(roots: list[Path]) -> list[Needle]:
     for slug, config in _workspace_configs(roots):
         for path, value in workspace_mod.identifying_values(config, schema):
             generic = re.sub(r"\[\d+\]", "", path)
-            if SKIP_FIELDS.match(generic):
-                continue
+            if SKIP_FIELDS.match(generic) or PLACEHOLDER.match(value):
+                continue  # a `<...>` placeholder is template text, left by a half-finished `workspace init`
             values = [value]
             if value.startswith("https://"):
                 host = urlparse(value).hostname or ""
@@ -107,7 +125,7 @@ def needles(roots: list[Path]) -> list[Needle]:
             for v in values:
                 digits = re.sub(r"\D", "", v) if DIGIT_FIELDS.match(generic) else ""
                 if digits and len(digits) >= MIN_DIGITS:
-                    out.append(Needle(v, slug, path, digits=digits))
+                    out += [Needle(v, slug, path, digits=d) for d in (digits, *_national(generic, v, digits))]
                     continue
                 if DIGIT_FIELDS.match(generic) and re.fullmatch(r"[\d\s().+-]+", v):
                     continue  # a short numeric ID: below the digit threshold
@@ -148,23 +166,71 @@ def load_allow(repo: Path) -> list[tuple[str, str, str]]:
     return out
 
 
+def _fold(text: str) -> str:
+    return re.sub(r"\s+", " ", text)
+
+
 def _allowed(allow, rel: str, line: int, value: str) -> bool:
-    return any(p == rel and (ln == "*" or int(ln) == line) and v == value.lower() for p, ln, v in allow)
+    """Spacing does not matter: a decoded reading has single spaces where the line may have more."""
+    return any(p == rel and (ln == "*" or int(ln) == line) and _fold(v) == _fold(value.lower()) for p, ln, v in allow)
+
+
+def _unescape(m: re.Match) -> str:
+    code, space, char = m.group(1) or m.group(2), m.group(3), m.group(4)
+    return chr(int(code, 16)) if code else " " if space else char
+
+
+def _unescape_path(m: re.Match) -> str:
+    """As _unescape, but the `\\n` of `C:\\clients\\name` is a folder separator and a letter."""
+    return m.group(0) if m.group(3) else _unescape(m)
+
+
+def _unescape_unicode(m: re.Match) -> str:
+    """Only \\uXXXX, keeping any backslashes before it: the `\\xeb` of `C:\\clients\\xebec` is a folder separator and
+    letters too, and JSON writes a separator before an escaped letter as `\\\\\\u00c9`."""
+    return m.group(0)[:-len(r"\uXXXX")] + _unescape(m) if m.group(1) else m.group(0)
+
+
+def _decoded(text: str, unescape) -> str:
+    out = text
+    for _ in range(DECODE_PASSES):
+        step = unquote(ESCAPE.sub(unescape, html.unescape(HUGE_REFERENCE.sub(" ", out))))
+        if step == out:
+            break
+        out = step
+    return text if out == text else _fold(out)  # &nbsp; and an encoded line break are spaces in a name
+
+
+def readings(text: str) -> list[str]:
+    """The text as written and every way to decode it (a name written `A&amp;B`, `A\\u0026B` or `A%26B`). A `+` is read
+    as itself, as a space before decoding (a URL query) and as a space after it (a query inside another URL). Only
+    readings that differ are returned."""
+    out = [text]
+    for unescape in (_unescape, _unescape_path, _unescape_unicode):  # always all: a backslash can itself be encoded
+        decoded = _decoded(text, unescape)
+        out += [decoded, decoded.replace("+", " ")]
+        if "+" in text:
+            out.append(_decoded(text.replace("+", " "), unescape))
+    return list(dict.fromkeys(out))
+
+
+def _line_hits(line: str, rel: str, n: int, items: list[Needle]) -> list[dict]:
+    hits = []
+    runs = [re.sub(r"\D", "", m.group(0)) for m in DIGIT_RUN.finditer(line)] + re.findall(r"\d{7,}", line)
+    for nd in items:
+        if any(nd.digits in r for r in runs) if nd.digits else nd.regex.search(line):
+            hits.append({"file": rel, "line": n, "value": nd.value, "workspace": nd.workspace, "field": nd.field})
+    for name, pat in FIXED_PATTERNS.items():
+        hits += [{"file": rel, "line": n, "value": m.group(0), "workspace": None, "field": name}
+                 for m in pat.finditer(line)]
+    return hits
 
 
 def scan_text(text: str, rel: str, items: list[Needle], allow) -> list[dict]:
     hits = []
     for n, line in enumerate(text.splitlines(), 1):
-        runs = [re.sub(r"\D", "", m.group(0)) for m in DIGIT_RUN.finditer(line)] + re.findall(r"\d{7,}", line)
-        for nd in items:
-            if nd.digits:
-                if any(nd.digits in r for r in runs):
-                    hits.append({"file": rel, "line": n, "value": nd.value, "workspace": nd.workspace, "field": nd.field})
-            elif nd.regex.search(line):
-                hits.append({"file": rel, "line": n, "value": nd.value, "workspace": nd.workspace, "field": nd.field})
-        for name, pat in FIXED_PATTERNS.items():
-            for m in pat.finditer(line):
-                hits.append({"file": rel, "line": n, "value": m.group(0), "workspace": None, "field": name})
+        for reading in readings(line):
+            hits += _line_hits(reading, rel, n, items)
     seen, out = set(), []
     for h in hits:
         key = (h["file"], h["line"], h["value"].lower(), h["field"])
@@ -248,8 +314,9 @@ def run_vocabulary(repo: Path, extra_roots: list[Path] | None = None) -> Report:
         except (OSError, IsADirectoryError):
             continue
         for n, line in enumerate(text.splitlines(), 1):
+            texts = readings(line)
             for nd in items:
-                if nd.regex.search(line) and not _allowed(allow, rel, n, nd.value):
+                if any(nd.regex.search(t) for t in texts) and not _allowed(allow, rel, n, nd.value):
                     report.hits.append({"file": rel, "line": n, "value": nd.value, "workspace": nd.workspace, "field": nd.field})
     return report
 

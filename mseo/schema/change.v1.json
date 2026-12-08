@@ -1,0 +1,188 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "mseo.change/1",
+  "description": "one Google Ads mutate operation applied by `mseo actions apply`: data/changes/<change_id>.json. No key anywhere in it names a credential.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "change_id",
+    "batch_id",
+    "n",
+    "k",
+    "approved_by",
+    "approved_at",
+    "applied_at",
+    "request",
+    "response",
+    "reread",
+    "state",
+    "undo"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "mseo.change/1"
+    },
+    "change_id": {
+      "type": "string",
+      "pattern": "^[0-9]{8}T[0-9]{6}Z-[a-z0-9-]+-[0-9a-f]{4}-[0-9]+-[0-9]+$"
+    },
+    "batch_id": {
+      "type": "string",
+      "pattern": "^[0-9]{8}T[0-9]{6}Z-[a-z0-9-]+-[0-9a-f]{4}$"
+    },
+    "workspace": {
+      "type": "string"
+    },
+    "type": {
+      "enum": [
+        "negative_keyword",
+        "pause_keyword",
+        "pause_ad_group",
+        "budget",
+        "conversion_setting",
+        "undo"
+      ]
+    },
+    "customer_id": {
+      "type": "string",
+      "pattern": "^[0-9]{10}$"
+    },
+    "n": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "k": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "approved_by": {
+      "type": "string",
+      "minLength": 1
+    },
+    "approved_at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "applied_at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "request": {
+      "$ref": "#/$defs/operation"
+    },
+    "response": {
+      "$ref": "#/$defs/clean_object"
+    },
+    "reread": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/clean_object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "state": {
+      "enum": [
+        "applied",
+        "unconfirmed"
+      ]
+    },
+    "detail": {
+      "type": "string"
+    },
+    "undo": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/operation"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "service",
+        "kind",
+        "resource_name",
+        "body"
+      ],
+      "properties": {
+        "service": {
+          "enum": [
+            "CampaignCriterionService",
+            "AdGroupCriterionService",
+            "AdGroupService",
+            "CampaignBudgetService",
+            "ConversionActionService"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "create",
+            "update",
+            "remove"
+          ]
+        },
+        "resource_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "body": {
+          "$ref": "#/$defs/clean_object"
+        },
+        "update_mask": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "change_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "clean_object": {
+      "type": "object",
+      "propertyNames": {
+        "not": {
+          "pattern": "(?i)(token|secret|password|passwd|authorization|credential|api[-_]?key|cookie)"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/clean_value"
+      }
+    },
+    "clean_value": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/clean_object"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/clean_value"
+          }
+        },
+        {
+          "type": [
+            "string",
+            "number",
+            "boolean",
+            "null"
+          ]
+        }
+      ]
+    }
+  }
+}

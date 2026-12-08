@@ -194,3 +194,26 @@ def attested(extractor: Callable[[str], tuple], file_text: str, res) -> tuple:
 
 def why(reason: str, what: str) -> str:
     return f"the {what} in the agent's file was not taken: {REASONS[reason]} (Chrome tool output is the evidence)"
+
+
+TRAIL_CHARS = 400  # the tab trail kept in a record's error
+TRAIL_ACTIONS = INERT_COMPUTER | {"left_click", "right_click", "double_click", "triple_click", "type", "key",
+                                  "left_click_drag"}
+
+
+def tab_trail(calls: list[dict]) -> str:
+    """Each Chrome call with the tab it named (`@default` for a page call that named none): why `two_tabs` fired."""
+    parts = []
+    for c in calls:
+        name = c["name"].removeprefix(CHROME)
+        if c["name"] == CHROME + "computer":
+            action = c["input"].get("action")
+            name += f".{action}" if action in TRAIL_ACTIONS else ".?"  # agent input: only known words reach an email
+        tab = c["input"].get("tabId")
+        if tab is not None:
+            name += f"@{tab}" if type(tab) is int else "@?"
+        elif c["name"] in PAGE_CALLS:
+            name += "@default"
+        parts.append(name)
+    trail = ", ".join(parts)
+    return trail if len(trail) <= TRAIL_CHARS else trail[:TRAIL_CHARS] + "…"

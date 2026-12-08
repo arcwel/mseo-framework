@@ -46,23 +46,24 @@
   },
   "accounts": {
     "google_ads": {
-      "id": "111-222-3333"
+      "id": "111-222-3333",
+      "adapter": "api"
     },
     "ga4": {
-      "id": "481516234"
+      "id": "481516234",
+      "adapter": "api"
     },
     "search_console": {
-      "id": "sc-domain:example-shop.test"
+      "id": "sc-domain:example-shop.test",
+      "adapter": "api"
     },
     "open_seo": {
       "id": "0f0f0f0f-1111-4222-8333-444455556666",
-      "adapter": "api",
-      "check": "manual"
+      "adapter": "api"
     },
     "business_profile": {
       "id": "1000200030004000500",
-      "adapter": "browser",
-      "check": "manual"
+      "adapter": "api"
     }
   },
   "content": {

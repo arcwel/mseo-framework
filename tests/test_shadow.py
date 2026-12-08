@@ -68,6 +68,13 @@ def test_a_source_not_available_in_the_week_fails(ws, root):
     week_mod.assemble(ws, W)  # no records at all
     out = shadow.compare(ws, W, baseline=PAGE)
     assert out["status"] == "fail" and all(r["note"] == "not available" for r in out["rows"])
+    assert {r["source"] for r in out["rows"]} == {"search_console", "ga4", "google_ads"}
+
+
+def test_sources_without_metrics_are_not_compared(ws, week):
+    assert {"business_profile", "open_seo"} <= set(week["sources"])  # in the week file, not available
+    out = shadow.compare(ws, W, baseline=PAGE)
+    assert out["status"] == "pass" and {r["source"] for r in out["rows"]} <= {"search_console", "ga4", "google_ads"}
 
 
 def test_the_result_is_kept_and_two_passing_weeks_in_a_row_accept(ws, week):
@@ -117,3 +124,14 @@ def test_a_metric_the_page_never_totals_does_not_block_the_week(ws, week):
     out = shadow.compare(ws, W, baseline=page)
     assert out["status"] == "pass"
     assert any(r["metric"] == "calls" and r["note"] == "the page shows no total" for r in out["rows"])
+
+
+def test_ga4_sessions_summed_over_days_may_run_a_little_over_the_page_total():
+    """Live 2026-11-16 (first customer, W46): the export splits by date, so a session past midnight counts on both days
+    (export 250, page 247 on two reads). The page total counts it once; only a small overcount is allowed."""
+    tol = shadow.tolerances()["ga4.sessions"]
+    assert shadow.within(250, 247, tol)
+    assert shadow.within(6, 5, tol)  # a small week: one session across midnight
+    assert not shadow.within(244, 247, tol)  # the export never holds fewer sessions than the page
+    assert not shadow.within(270, 247, tol)
+    assert not shadow.within(250, 247, shadow.tolerances()["search_console.clicks"])

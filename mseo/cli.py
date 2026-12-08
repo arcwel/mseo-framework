@@ -71,9 +71,10 @@ def _parents() -> SimpleNamespace:
 
 # Modules that add subcommands, in help order. Each has register(sub, parents).
 COMMAND_MODULES = ["mseo.workspace_cli", "mseo.doctor", "mseo.secrets", "mseo.lint_strings", "mseo.content_cli",
-                   "mseo.cms.wordpress", "mseo.publish", "mseo.capture.account", "mseo.pull",
-                   "mseo.identity", "mseo.runner.cli", "mseo.watchdog", "mseo.week", "mseo.shadow",
-                   "mseo.ads.cli", "mseo.loop", "mseo.site", "mseo.aivis", "mseo.report"]
+                   "mseo.auth_cli", "mseo.cms.wordpress", "mseo.publish", "mseo.capture.account", "mseo.pull",
+                   "mseo.identity", "mseo.runner.cli", "mseo.runs_cli", "mseo.ledger_cli", "mseo.watchdog", "mseo.week", "mseo.shadow",
+                   "mseo.ads.cli", "mseo.loop", "mseo.site", "mseo.aivis", "mseo.report", "mseo.delivery.cli", "mseo.release",
+                   "mseo.ship", "mseo.client_cli", "mseo.setup.cli", "mseo.timelog"]
 
 
 def build_parser() -> Parser:

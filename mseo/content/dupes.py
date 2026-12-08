@@ -10,13 +10,13 @@ unreadable data, or the posts list older than the newest published post in the l
 from __future__ import annotations
 
 import datetime as dt
-import json
 import math
 import re
 import sys
 from collections import Counter
 
 from mseo.exits import EXIT_COULD_NOT_RUN, EXIT_FAIL, EXIT_OK
+from mseo import fsutil
 
 MIN_HEADLINE_CHARS = 20  # shorter logged headlines are too generic to identify a post
 CERT_CLAIM = "certification list"
@@ -141,10 +141,10 @@ def gbp(text: str, log: dict, today, theme="", slug="", certifications=(), brand
 def run(ws, kind: str, text: str, today: dt.date, query="", theme="", slug="", strict=False) -> tuple[int, dict]:
     """(exit code, result dict). Raises nothing: a check that cannot run is exit 3 with an error."""
     try:
-        log = json.loads(ws.file("content_log").read_text(encoding="utf-8"))
+        log = fsutil.read_regular_json(ws.file("content_log"))
         check_shape(log, ws.config["files"]["content_log"])
         if kind == "article":
-            wp = json.loads(ws.file("wp_posts").read_text(encoding="utf-8"))
+            wp = fsutil.read_regular_json(ws.file("wp_posts"))
             res, info = article(text, log, wp, today, query, slug)
         else:
             biz, content = ws.config["business"], ws.config["content"]
@@ -168,7 +168,7 @@ def today_from(value: str | None) -> dt.date:
 def cmd_dupes(args, ctx) -> int:
     ws = ctx.open(args.workspace)
     path = ws.contains(args.file)
-    code, out = run(ws, args.kind, path.read_text(encoding="utf-8"), today_from(args.date), args.query, args.theme,
+    code, out = run(ws, args.kind, fsutil.read_regular_text(path), today_from(args.date), args.query, args.theme,
                     args.slug, args.strict)
     if code == EXIT_COULD_NOT_RUN:
         print(f"error: {out['error']}", file=sys.stderr)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -67,6 +68,104 @@ def test_business_name_is_found_case_insensitively_with_its_origin(repo):
     assert code == EXIT_FAIL
     hit = hits[0]
     assert (hit["file"], hit["line"], hit["workspace"], hit["field"]) == ("mseo/bad.py", 1, "fx", "business.name")
+
+
+ENCODED_NAME = "K&L Fixture Works"
+
+
+@pytest.fixture
+def ampersand_repo(repo):
+    """The fx workspace has a name that every encoding spells differently."""
+    from tests.conftest import edit_config
+    edit_config(repo / "tests" / "workspaces", "fx", lambda c: c["business"].update(name=ENCODED_NAME))
+    git(repo, "add", "-A")
+    return repo
+
+
+@pytest.mark.parametrize("text", [
+    "<title>K&amp;L Fixture Works: your report</title>",
+    "<h1>K&#38;L Fixture Works</h1>",
+    "<h1>K&#x26;L&nbsp;Fixture&#160;Works</h1>",
+    "<pre>K&amp;amp;L Fixture Works</pre>",
+    r'{"name": "K\u0026L Fixture Works"}',
+    r'{"name": "K\\u0026L Fixture Works"}',
+    r'{"body": "Hello\nK&L Fixture Works\nBye"}',
+    r'{"body": "K&L\r\n\tFixture\nWorks"}',
+    r"PATTERN = r'\bK\x26L Fixture Works\b'",
+    "<pre>K&amp;amp;amp;L Fixture Works</pre>",
+    "https://maps.example/?q=K%26L%20Fixture%20Works",
+    "https://maps.example/?q=K%26L+Fixture+Works",
+    '<a href="https://maps.example/?a=1&amp;q=K%26L%20Fixture%20Works">',
+    "https://go.example/?next=%3Fq%3DK%2526L%2BFixture%2BWorks",  # a search link inside a redirect link
+])
+def test_an_encoded_business_name_is_found_once_on_its_line(ampersand_repo, text):
+    plant(ampersand_repo, "docs/report.html", f"first line\n{text}\n")
+    code, hits = lint(ampersand_repo)
+    assert code == EXIT_FAIL
+    assert [(h["line"], h["value"], h["field"]) for h in hits] == [(2, ENCODED_NAME, "business.name")]
+
+
+def test_an_encoded_name_is_found_in_history_and_can_be_allowed(ampersand_repo):
+    plant(ampersand_repo, "docs/report.html", "K&amp;L Fixture Works\n")
+    git(ampersand_repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "report")
+    plant(ampersand_repo, "docs/report.html", "clean\n")
+    assert [h["field"] for h in lint(ampersand_repo, "--history")[1]] == ["business.name"]
+    plant(ampersand_repo, "lint/allow.txt", f"docs/report.html:1 {ENCODED_NAME} # test\n")
+    assert lint(ampersand_repo, "--history")[0] == EXIT_OK
+
+
+@pytest.mark.parametrize("name, text", [
+    ("C+D Fixture Works", "https://maps.example/?q=C%2BD+Fixture+Works"),
+    ("Nordic Works", r"C:\clients\nordic%20works"),  # \n here starts a folder name, it is not a line break
+    ("Nordic Works", "file=C%3A%5Cclients%5Cnordic%20works"),
+    ("Nordic Works", "C:&#92;clients&#92;nordic&nbsp;works"),
+    ("Nordic Works", r"C:\clients\nordic\x20works"),
+    ("Xebec Works", r"C:\clients\xebec%20works"),  # \xeb is not a character code here either
+    ("Élan Works", r'{"path": "C:\\clients\\\u00c9lan Works"}'),  # a separator, then an escaped letter
+    ("50%20 Fixture Works", "about 50%20 Fixture Works here"),  # only the line as written holds this name
+])
+def test_a_name_is_found_whichever_way_its_line_has_to_be_read(repo, name, text):
+    from tests.conftest import edit_config
+    edit_config(repo / "tests" / "workspaces", "fx", lambda c: c["business"].update(name=name))
+    git(repo, "add", "-A")
+    plant(repo, "docs/a.html", text + "\n")
+    assert [h["value"] for h in lint(repo)[1]] == [name]
+
+
+def test_an_allowed_value_stays_allowed_when_the_line_is_also_decoded(repo):
+    address = "12  Main " + "Street"
+    plant(repo, "docs/a.html", f"a &amp; {address}\n")
+    assert lint(repo)[0] == EXIT_FAIL
+    plant(repo, "lint/allow.txt", f"docs/a.html:1 {address} # test\n")
+    assert lint(repo) == (EXIT_OK, [])
+
+
+def test_a_huge_character_reference_neither_crashes_nor_hides_a_name(ampersand_repo):
+    plant(ampersand_repo, "docs/a.html", "&#" + "9" * 5000 + "; K&amp;L Fixture Works\n")
+    assert [h["value"] for h in lint(ampersand_repo)[1]] == [ENCODED_NAME]
+
+
+def test_a_long_run_of_backslashes_is_read_once():
+    """Starting a match at every backslash took minutes on a long run."""
+    start = time.process_time()
+    lint_strings.readings("\\" * 50_000)
+    assert time.process_time() - start < 5
+
+
+def test_every_reading_can_be_printed():
+    for text in lint_strings.readings(r"\ud800 \udfff &#xd800; %ed%a0%80 &amp;"):
+        text.encode("utf-8")
+
+
+def test_an_encoded_account_id_is_found(repo):
+    encoded = FX["accounts"]["google_ads"]["id"].replace("-", "&#45;")
+    plant(repo, "docs/a.html", f"<td>{encoded}</td>\n")
+    assert any(h["field"] == "accounts.google_ads.id" for h in lint(repo)[1])
+
+
+def test_broken_escapes_do_not_stop_the_lint(repo):
+    plant(repo, "mseo/odd.py", "a = '100% & more &bogus; %zz \\\\u12 \\\\ud800'\n")
+    assert lint(repo) == (EXIT_OK, [])
 
 
 def test_word_boundaries(repo):
@@ -206,7 +305,33 @@ def test_vocabulary_lint_finds_a_customers_industry_phrase_in_the_core(repo):
     assert [(h["file"], h["value"].lower()) for h in hits] == [("mseo/leak.py", phrase.lower())]
 
 
+def test_vocabulary_lint_finds_an_encoded_phrase(repo):
+    phrase = next(p for p in FX["content"]["topic_bank"] if " " in p)
+    plant(repo, "templates/page.html", phrase.replace(" ", "&nbsp;") + "\n")
+    assert phrase in [h["value"] for h in lint_strings.run_vocabulary(repo).hits]
+
+
 def test_vocabulary_lint_cli_and_the_framework_itself(repo, capsys):
     assert cli.main(["lint", "vocabulary", "--repo", str(repo)]) == 0
     assert "vocabulary: clean" in capsys.readouterr().out
     assert lint_strings.run_vocabulary(FRAMEWORK, extra_roots=[]).hits == []
+
+
+def test_a_half_onboarded_workspace_does_not_flag_the_template_placeholders(repo, root):
+    """`workspace init` saves after every answer, so a real workspace can still hold `<...>` placeholders; those are
+    the template's own text, not customer values, and must not fail the lint (found onboarding a real customer)."""
+    from tests.conftest import edit_config
+    template = json.loads((FRAMEWORK / "workspace-template" / "customer.json").read_text())
+    edit_config(root, "fy", lambda c: c["business"].update(name=template["business"]["name"]))
+    plant(repo, "workspace-template/customer.json", json.dumps(template))
+    report = lint_strings.run(repo, extra_roots=[root])
+    assert report.code == EXIT_OK, report.hits
+
+
+def test_a_real_value_wrapped_in_angle_brackets_is_still_linted(repo, root):
+    """Only a bare `<...>` placeholder is skipped: markup such as `<b>...</b>` is a real value and must be caught."""
+    from tests.conftest import edit_config
+    edit_config(root, "fy", lambda c: c["business"].update(name="<b>Quillfeather Joinery</b>"))
+    plant(repo, "docs/leak.md", "Call <b>Quillfeather Joinery</b> today")
+    report = lint_strings.run(repo, extra_roots=[root])
+    assert report.code != EXIT_OK

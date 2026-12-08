@@ -25,26 +25,17 @@
  * Not available. Auction insights has no GAQL view and no AdsApp report, so this script cannot write it; nothing in
  * mseo expects an auction insights table.
  *
- * APPLY. When true, the script also reads the `approved_changes` tab (the CSV `mseo actions apply` writes, pasted
- * by the operator) and applies each row: negative keywords, keyword and ad-group pauses, budgets. The script checks
- * no approval record and no item hash: the approval lives in mseo (outside the workspace), and the Sheet tab is the
- * gate, so share the Sheet with the operator only. Results go to the `applied_log` table (applied_at, batch_id, n,
- * type, target, result), written like every other table and kept across runs; a row is applied once per
- * batch#n#campaign and retried only while its last result starts with "failed:". `mseo actions status` reads the
- * log back and marks the batch items applied. Leave APPLY false until the first batch is reviewed on paper.
+ * Changes. This script only reports. Ads changes go through the Google Ads API (`mseo actions apply`, after a
+ * person approves each item at a terminal); the script reads no approved_changes tab and changes nothing in the
+ * account. The tables here are the fallback when the API cannot answer.
  */
 
 var SHEET_ID = "__SHEET_ID__";   // filled by mseo ads script install
 var MAX_ROWS = 5000;
-var APPLY = false;
 var SEARCH_TERMS_DAYS = 30;      // search terms need a longer window than one week to be useful
 var MARKER = "# mseo.ads_sheet/1";
-var HEADER_LINES = 4;            // marker, customer_id, period, generated; the column header is line 5
 var MANIFEST = "_manifest";
 var ERRORS = "_errors";
-var APPLIED_LOG = "applied_log";
-var APPROVED = "approved_changes";
-var LOG_HEADER = ["applied_at", "batch_id", "n", "type", "target", "result"];
 
 function main() {
   var period = lastCompleteIsoWeek_();
@@ -76,15 +67,6 @@ function main() {
     writeTable_(sheet, cid, period, t.header, t.rows);
     manifest.push([name, t.rows.length, sheet.getSheetId()]);
   }
-  var log = ss.getSheetByName(APPLIED_LOG);
-  var logRows = log ? existingLog_(log) : [];
-  if (APPLY) {
-    try { logRows = applyApproved_(ss, logRows); }
-    catch (e) { errors.push([APPLIED_LOG, String(e)]); }
-  }
-  log = tab_(ss, APPLIED_LOG);
-  writeTable_(log, cid, period, LOG_HEADER, logRows);
-  manifest.push([APPLIED_LOG, logRows.length, log.getSheetId()]);
   var err = tab_(ss, ERRORS);
   writeTable_(err, cid, period, ["table", "error"], errors);
   manifest.push([ERRORS, errors.length, err.getSheetId()]);
@@ -294,100 +276,4 @@ function writeTable_(sheet, cid, period, header, rows) {
   var range = sheet.getRange(1, 1, all.length, width);
   range.setNumberFormat("@");   // plain text: ISO dates stay text, = + - @ cells are never formulas
   range.setValues(all);
-}
-
-// ---------------------------------------------------------------- applying an approved batch (APPLY = true only)
-
-// The data rows of the applied_log tab as it was left: after the four header lines and the column header when the
-// tab has the marker, after the one header row in the layout earlier builds wrote.
-function existingLog_(log) {
-  var values = log.getDataRange().getValues();
-  if (!values.length) { return []; }
-  var skip = String(values[0][0]) === MARKER ? HEADER_LINES + 1 : 1;
-  return values.slice(skip).filter(function (r) { return r[1] !== "" && r[1] !== null; })
-    .map(function (r) { return LOG_HEADER.map(function (_, i) { return r[i] === undefined ? "" : r[i]; }); });
-}
-
-// mseo prefixes a CSV cell that starts with = + - or @ with a single quote; Sheets usually eats it on paste, this
-// does when it did not.
-function unquote_(v) {
-  var s = v === null || v === undefined ? "" : String(v);
-  return s.charAt(0) === "'" ? s.slice(1) : s;
-}
-
-function applyApproved_(ss, logRows) {
-  var tab = ss.getSheetByName(APPROVED);
-  if (!tab) { return logRows; }
-  var values = tab.getDataRange().getValues();
-  var last = {};   // batch#n#campaign -> last result; retried only while it starts with "failed:"
-  logRows.forEach(function (r) { last[String(r[1]) + "#" + String(r[2]) + "#" + campaignOf_(String(r[4]))] = String(r[5]); });
-  // columns: batch_id, n, item_hash, type, campaign, ad_group, text, match_type, value
-  for (var i = 1; i < values.length; i++) {
-    var r = values[i].map(unquote_);
-    if (!r[0]) { continue; }
-    var key = r[0] + "#" + r[1] + "#" + r[4];
-    if (last[key] !== undefined && last[key].indexOf("failed:") !== 0) { continue; }
-    var result;
-    try { result = applyOne_(r[3], r[4], r[5], r[6], r[7], r[8]); }
-    catch (e) { result = "failed: " + e; }
-    // target is JSON so a campaign name holding " / " or quotes round-trips
-    var row = [Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd'T'HH:mm:ss'Z'"), r[0], r[1], r[3],
-               JSON.stringify({campaign: r[4], ad_group: r[5], text: r[6]}), result];
-    logRows.push(row);
-    last[key] = result;
-  }
-  return logRows;
-}
-
-function campaignOf_(target) {
-  try { var t = JSON.parse(target); if (t && typeof t === "object") { return String(t.campaign || ""); } } catch (e) {}
-  return String(target).split(" / ")[0];  // rows written by an older script build
-}
-
-// GAQL string literal: the backslash first, then the quote, or a name ending in \ would unbalance the quote.
-function q_(s) { return "'" + String(s).replace(/\\/g, "\\\\").replace(/'/g, "\\'") + "'"; }
-
-// Exactly one entity, or a throw: a lookup that matches two would act on the wrong one.
-function one_(it, what) {
-  if (!it.hasNext()) { throw "no " + what; }
-  var x = it.next();
-  if (it.hasNext()) { throw "more than one " + what + "; nothing changed"; }
-  return x;
-}
-
-function campaign_(name) {
-  return one_(AdsApp.campaigns().withCondition("campaign.name = " + q_(name)).get(), "campaign named " + name);
-}
-
-function applyOne_(type, campaign, adGroup, text, match, value) {
-  var c = campaign_(campaign);
-  if (type === "negative_keyword") {
-    var neg = match === "exact" ? "[" + text + "]" : match === "phrase" ? '"' + text + '"' : text;
-    c.createNegativeKeyword(neg);
-    return "ok: negative " + neg;
-  }
-  if (type === "budget") {
-    var b = c.getBudget();
-    if (b.isExplicitlyShared()) { return "failed: budget is shared with other campaigns; not raised"; }
-    b.setAmount(Number(value));
-    return "ok: budget " + value;
-  }
-  if (type === "pause_keyword") {
-    var it = c.keywords().withCondition("ad_group.name = " + q_(adGroup))
-      .withCondition("ad_group_criterion.keyword.text = " + q_(text)).get();
-    var wanted = String(match || "").toUpperCase();
-    var hits = [];
-    while (it.hasNext()) {
-      var k = it.next();
-      if (!wanted || String(k.getMatchType()).toUpperCase() === wanted) { hits.push(k); }
-    }
-    if (hits.length !== 1) { throw (hits.length ? "more than one" : "no") + " keyword " + text + " (" + wanted + ") in " + adGroup; }
-    hits[0].pause();
-    return "ok: paused keyword " + text + " (" + wanted + ") in " + adGroup;
-  }
-  if (type === "pause_ad_group") {
-    one_(c.adGroups().withCondition("ad_group.name = " + q_(adGroup)).get(), "ad group named " + adGroup).pause();
-    return "ok: paused ad group " + adGroup;
-  }
-  return "skipped: type " + type + " is not applied by the script";
 }

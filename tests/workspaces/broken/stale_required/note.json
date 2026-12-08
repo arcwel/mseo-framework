@@ -1,0 +1,5 @@
+{
+  "_note": "fx with one earlier ok GA4 record (week of 2026-10-12, pulled 2026-10-20) under workspace/data/runs: GA4 is not a new source, so a weekly job whose GA4 pull fails has no ok record for a required source and the freshness gate refuses it (stale_required, no week written).",
+  "gate": "freshness gate",
+  "expected": {"status": "refused", "_job": "stale_required", "source": "ga4"}
+}

@@ -63,7 +63,7 @@ def test_schedule_validates_weekday_and_time(root):
 
 
 def test_account_adapter_and_check_defaults(root):
-    cfg = check(root, lambda c: None)
+    cfg = check(root, lambda c: c["accounts"]["google_ads"].pop("adapter"))  # the fixture ships adapter: api
     acct = cfg["accounts"]["google_ads"]
     assert acct["adapter"] == "browser" and acct["check"] == "auto"
     with pytest.raises(workspace.ConfigInvalid):

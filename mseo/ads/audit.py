@@ -3,7 +3,8 @@
 Each check returns {name, status: pass|warn|fail|unchecked, detail, evidence: rows}. `fail` means money is leaving
 now (wasted spend, dead hours, out-of-area spend, a capped converting campaign, no calls where calls are expected);
 `warn` is a quality signal to act on next; `unchecked` names what the tables cannot show. Thresholds come from
-customer.json `ads.*`; the share limits below are the framework's own and are reported in the output."""
+customer.json `ads.*`; the share limits below are the framework's own and are reported in the output. Only active ads
+are judged (active_only): a paused or removed campaign or ad group is nobody's next step."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import datetime as dt
 import re
 
 from mseo.ads import tables
+from mseo.ads.tracking import NO_CAMPAIGN_ROWS, smart_blind
 from mseo.fsutil import write_json_atomic
 from mseo.run import record as record_mod
 
@@ -29,8 +31,9 @@ LOW, LEARNING = "LOW", "LEARNING"
 HEADLINE = "HEADLINE"
 NO_PIN = ("", "UNSPECIFIED", "UNKNOWN")
 GEO_RESOURCE = "geoTargetConstants/"  # the script's city segment is a resource name unless a state name is added
-STATE_IN_ADDRESS = re.compile(r",\s*([A-Z]{2})\s+\d{5}(?:-\d{4})?\s*$")
-STATE_IN_PLACE = re.compile(r",\s*([A-Z]{2})\s*$")
+# ASCII classes and \Z (never $, which also matches before a final newline); pentest 2026-11-26 F10
+STATE_IN_ADDRESS = re.compile(r",[ \t]*([A-Z]{2})[ \t]+[0-9]{5}(?:-[0-9]{4})?\s*\Z", re.ASCII)
+STATE_IN_PLACE = re.compile(r",[ \t]*([A-Z]{2})\s*\Z", re.ASCII)
 EVIDENCE_LINES = 8
 
 
@@ -159,10 +162,32 @@ def capped_campaigns(campaigns: list[dict]) -> list[dict]:
             and (c["status"] or "").upper() == "ENABLED"]
 
 
+ENABLED = "ENABLED"
+BY_CAMPAIGN = ("ad_groups", "keywords", "search_terms", "assets", "locations", "ad_schedule")
+
+
+def active_only(t: dict) -> dict:
+    """The tables with only what can still show ads: rows of enabled campaigns, and of ad groups that are not paused.
+    A campaign missing from the campaigns table was removed, and so was a keyword's ad group missing from the ad groups
+    of the same week (a search term reaches back further, so its ad group may be missing). The campaigns table itself is kept whole (its totals are
+    the account's), and with no campaign rows at all nothing is known, so nothing is dropped."""
+    if not t["campaigns"]:
+        return t
+    on = {c["campaign"] for c in t["campaigns"] if (c["status"] or "").upper() == ENABLED}
+    groups: dict[tuple, bool] = {}
+    for g in t.get("ad_groups") or []:
+        key = (g["campaign"], g["ad_group"])
+        groups[key] = groups.get(key, False) or (g["status"] or "").upper() == ENABLED
+    listed = {campaign for campaign, _ in groups}
+    return {**t, **{name: [r for r in t[name] if r["campaign"] in on and groups.get(
+                           (r["campaign"], r.get("ad_group")), name != "keywords" or r["campaign"] not in listed)]
+                    for name in BY_CAMPAIGN if name in t}}
+
+
 # ---------------------------------------------------------------- the audit
 
 def checks(ws, data: dict) -> list[dict]:
-    t = data["tables"]
+    t = active_only(data["tables"])
     cfg = ws.config["ads"]
     threshold = float(cfg["waste_threshold_usd"])
     min_clicks = int(cfg["min_clicks_before_pause"])
@@ -204,15 +229,18 @@ def checks(ws, data: dict) -> list[dict]:
                           f"{len(outside)} location row(s) with spend outside {', '.join(sorted(states))} "
                           f"({round(sum(_n(r['cost']) for r in outside), 2)} total) of {readable} readable" if outside else
                           f"all {readable} readable location rows are in {', '.join(sorted(states))}", outside))
+    if smart_blind(t.get("conversion_actions", []), t["campaigns"]):
+        out.append(_check("budget_pacing", "unchecked", NO_CAMPAIGN_ROWS))
+        out.append(_brand_check(cfg))
+        out.append(_check("call_asset", "unchecked", NO_CAMPAIGN_ROWS))
+        return out
     capped = capped_campaigns(t["campaigns"])
     converting = [c for c in capped if _n(c["conversions"]) > 0]
     out.append(_check("budget_pacing", "fail" if converting else ("warn" if capped else "pass"),
                       f"{len(capped)} enabled campaign(s) lose more than {LOST_IS_BUDGET:.0%} impression share to budget, "
                       f"{len(converting)} of them converting" if capped else
                       f"no enabled campaign loses more than {LOST_IS_BUDGET:.0%} impression share to budget", capped))
-    out.append(_check("brand_exclusions", "unchecked" if cfg["brand_exclusions_expected"] else "pass",
-                      "the sheet has no negatives table; confirm the brand exclusion list in the account by hand"
-                      if cfg["brand_exclusions_expected"] else "not expected (ads.brand_exclusions_expected)"))
+    out.append(_brand_check(cfg))
     calls = sum(_n(c["calls"]) for c in t["campaigns"])
     if calls > 0:
         out.append(_check("call_asset", "pass", f"{int(calls)} phone call(s) reported this week"))
@@ -221,6 +249,12 @@ def checks(ws, data: dict) -> list[dict]:
         out.append(_check("call_asset", "fail" if expected else "warn",
                           "no phone calls reported" + (": the call asset or call reporting is not live" if expected else "")))
     return out
+
+
+def _brand_check(cfg: dict) -> dict:
+    return _check("brand_exclusions", "unchecked" if cfg["brand_exclusions_expected"] else "pass",
+                  "the sheet has no negatives table; confirm the brand exclusion list in the account by hand"
+                  if cfg["brand_exclusions_expected"] else "not expected (ads.brand_exclusions_expected)")
 
 
 def thresholds(ws) -> dict:

@@ -1,0 +1,23 @@
+{
+  "rows": [
+    {
+      "keys": [
+        "https://sample-site.example/"
+      ],
+      "clicks": 7,
+      "impressions": 150,
+      "ctr": 0.04666666666666667,
+      "position": 5.5
+    },
+    {
+      "keys": [
+        "https://sample-site.example/services/"
+      ],
+      "clicks": 1,
+      "impressions": 50,
+      "ctr": 0.02,
+      "position": 12.0
+    }
+  ],
+  "responseAggregationType": "byProperty"
+}

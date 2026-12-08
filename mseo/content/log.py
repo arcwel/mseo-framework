@@ -14,14 +14,16 @@ length_band, closing and image. The log is the workspace's files.content_log, wr
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
-import json
+import os
 import sys
 import time
 
 from mseo.content.shapes import INTROS, SHAPES
 from mseo.exits import EXIT_COULD_NOT_RUN, EXIT_OK
 from mseo.fsutil import write_json_atomic
+from mseo import fsutil
 
 NEW_ARTICLE = {"status": "draft", "intro": INTROS[0], "list": "numbered", "faq_n": 4, "cta": "mid-and-end", "title_pattern": ""}
 NEW_GBP = {"status": "scheduled", "claims": []}
@@ -36,12 +38,32 @@ class LogError(Exception):
 
 
 LOCK_WAIT_S = 30.0
+LOCK_MODE = 0o600
 
 
 def lock_path(ws):
-    """The lock file next to the content log, inside the workspace."""
+    """The lock file next to the content log, inside the workspace. ws.file has refused a link in every folder above
+    the log and this name is not resolved, so only the lock's own name can still be a link: open_lock refuses that.
+    (Not ws.path: in test mode it would map data/<name> under data/<name>/_test/<day>/, and the log is never mapped.)"""
     log = ws.file("content_log")
     return log.with_name("." + log.name + ".lock")
+
+
+def open_lock(path) -> int:
+    """A descriptor on the lock file, created empty when missing and never opened through a symbolic link.
+    open(path, "a+") followed a link planted at the lock's name and created an empty file wherever it pointed, in
+    another workspace or outside the workspaces root (audit 1.3.0 N5). O_NOFOLLOW settles it at the open itself, so a
+    link swapped in after the first look is refused too."""
+    refused = f"content log lock {path} is a symbolic link; refusing to open it (remove the link, then run again)"
+    if path.is_symlink():
+        raise LogError(refused)
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        return os.open(path, flags, LOCK_MODE)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise LogError(refused) from exc
+        raise LogError(f"content log lock {path} could not be opened ({exc.strerror or exc})") from exc
 
 
 @contextlib.contextmanager
@@ -50,10 +72,11 @@ def locked(ws, wait_s: float = LOCK_WAIT_S):
     path = lock_path(ws)
     path.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + wait_s
-    with open(path, "a+") as fh:
+    fd = open_lock(path)
+    try:
         while True:
             try:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except OSError:
                 if time.monotonic() >= deadline:
@@ -62,7 +85,9 @@ def locked(ws, wait_s: float = LOCK_WAIT_S):
         try:
             yield
         finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 def given(**fields) -> dict:
@@ -99,7 +124,7 @@ def upsert_entry(ws, kind: str, entry: dict) -> str:
 def _upsert_entry(ws, kind: str, entry: dict) -> str:
     path = ws.file("content_log")
     try:
-        log = json.loads(path.read_text(encoding="utf-8"))
+        log = fsutil.read_regular_json(path)
     except (OSError, ValueError) as exc:
         raise LogError(f"content log {path} could not be read ({exc})") from exc
     if kind == "article":
@@ -119,14 +144,15 @@ def draft_fields(ws, kind: str, path) -> dict:
     from mseo.content import variation
 
     try:
-        text = ws.contains(path).read_text(encoding="utf-8")
+        text = fsutil.read_regular_text(ws.contains(path))
     except (OSError, UnicodeDecodeError) as exc:
         raise LogError(f"draft {path} could not be read ({exc})") from exc
     return variation.draft_fields(text, kind, ws)
 
 
 def entry_from_args(a, ws=None) -> dict:
-    extra = given(check_sha=a.check_sha, url=a.url, wp_id=a.wp_id, wp_link=a.wp_link, approved=a.approved)
+    extra = given(check_sha=a.check_sha, url=a.url, wp_id=a.wp_id, wp_link=a.wp_link, approved=a.approved,
+                  shared_on=getattr(a, "shared_on", None))
     if a.kind == "article":
         axes = given(**{k: getattr(a, k) for k in ARTICLE_AXIS_FLAGS})
         entry = {"slug": a.slug, **given(title=a.title, date=a.date, status=a.status, shape=a.shape, query=a.query), **axes, **extra}
@@ -147,6 +173,16 @@ def cmd_log(args, ctx) -> int:
         return EXIT_COULD_NOT_RUN
     ctx.emit({"status": how, "kind": args.kind, "messages": [f"{how} {args.kind}"]})
     return EXIT_OK
+
+
+def _iso_day(text: str) -> str:
+    import argparse
+    import datetime as dt
+
+    try:
+        return dt.date.fromisoformat(text).isoformat()
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a YYYY-MM-DD day: {text!r}") from None
 
 
 def register(csub, parents) -> None:
@@ -186,4 +222,6 @@ def register(csub, parents) -> None:
         sp.add_argument("--wp-id", type=int, help="WordPress post id")
         sp.add_argument("--wp-link", help="WordPress link")
         sp.add_argument("--approved", help='Who approved publishing and when, e.g. "NAME 2026-01-15"')
+        sp.add_argument("--shared-on", type=_iso_day, metavar="YYYY-MM-DD",
+                        help="The day it went to the customer to look over (status `shared` = waiting on them)")
         sp.set_defaults(func=cmd_log, command_id=cid)

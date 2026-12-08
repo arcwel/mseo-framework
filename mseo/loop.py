@@ -17,9 +17,9 @@ recorded from the newest rankings.csv up to week W. Writes through content/log.u
 
 from __future__ import annotations
 
+import io
 import csv
 import datetime as dt
-import json
 import sys
 import urllib.parse
 
@@ -28,6 +28,7 @@ from mseo.content import variation
 from mseo.content.links import check_url
 from mseo.exits import EXIT_COULD_NOT_RUN, EXIT_FAIL, EXIT_OK
 from mseo.run import record as record_mod
+from mseo import fsutil
 
 LIVE_MIN_DAYS, LIVE_MAX_DAYS = 1, 14
 MEASURE_WEEKS = 4
@@ -101,27 +102,13 @@ def cmd_verify_live(args, ctx) -> int:
 
 # ---------------------------------------------------------------- measure
 
-def _ok_records(ws) -> list[dict]:
-    folder = ws.path("data", "runs")
-    out = []
-    for path in sorted(folder.glob("*/record.json")) if folder.is_dir() else []:
-        try:
-            rec = record_mod.load(path)
-        except (OSError, ValueError, record_mod.RecordInvalid):
-            continue
-        if rec.get("status") == record_mod.OK:
-            out.append(rec)
-    return out
-
-
 def _rows(ws, rec: dict, name: str) -> list[dict]:
     if not any(f["path"] == name for f in rec["files"]):
         return []
     path = ws.path("data", "runs", rec["run_id"], name)
     if not path.is_file():
         return []
-    with path.open(newline="", encoding="utf-8") as fh:
-        return list(csv.DictReader(fh))
+    return list(csv.DictReader(io.StringIO(fsutil.read_regular_text(path), newline="")))
 
 
 def _latest(recs: list[dict], source: str, name: str, period: dict | None = None, until: str | None = None):
@@ -134,24 +121,14 @@ def _latest(recs: list[dict], source: str, name: str, period: dict | None = None
 
 
 def weeks_after(published: dt.date, tz: str) -> list[dict]:
-    year, week, _ = published.isocalendar()
-    monday = dt.date.fromisocalendar(year, week, 1)
-    out = []
-    for k in range(1, MEASURE_WEEKS + 1):
-        y, w, _ = (monday + dt.timedelta(days=7 * k)).isocalendar()
-        out.append(record_mod.week_period(f"{y}-W{w:02d}", tz))
-    return out
+    return [record_mod.week_period(record_mod.week_label(published + dt.timedelta(days=7 * k)), tz)
+            for k in range(1, MEASURE_WEEKS + 1)]
 
 
 def weeks_before(day: dt.date, tz: str) -> list[dict]:
     """The MEASURE_WEEKS ISO weeks before the week that holds `day`, oldest first."""
-    year, week, _ = day.isocalendar()
-    monday = dt.date.fromisocalendar(year, week, 1)
-    out = []
-    for k in range(MEASURE_WEEKS, 0, -1):
-        y, w, _ = (monday - dt.timedelta(days=7 * k)).isocalendar()
-        out.append(record_mod.week_period(f"{y}-W{w:02d}", tz))
-    return out
+    return [record_mod.week_period(record_mod.week_label(day - dt.timedelta(days=7 * k)), tz)
+            for k in range(MEASURE_WEEKS, 0, -1)]
 
 
 def _num(v) -> float:
@@ -199,7 +176,7 @@ def measure_article(ws, entry: dict, recs: list[dict], week: str) -> dict | None
 
 def measure(ws, week: str) -> list[dict]:
     log = variation.read_log(ws)
-    recs = _ok_records(ws)
+    recs = record_mod.load_all(ws, status=record_mod.OK)
     results = []
     for a in log.get("articles", []):
         fields = measure_article(ws, a, recs, week)
@@ -214,11 +191,6 @@ def measure(ws, week: str) -> list[dict]:
 ITEM_METRICS = ("cost", "clicks", "conversions")
 
 
-def _week_label(period: dict) -> str:
-    y, w, _ = dt.date.fromisoformat(period["start"]).isocalendar()
-    return f"{y}-W{w:02d}"
-
-
 def _campaign_totals(ws, periods: list[dict], campaigns: list[str]) -> tuple[dict, int]:
     """Sum by_campaign metrics from the week files of `periods` for `campaigns`; (totals, weeks found)."""
     from mseo import week as week_mod
@@ -226,7 +198,7 @@ def _campaign_totals(ws, periods: list[dict], campaigns: list[str]) -> tuple[dic
     totals, found = {m: 0.0 for m in ITEM_METRICS}, 0
     for period in periods:
         try:
-            data = week_mod.load(ws, _week_label(period))
+            data = week_mod.load(ws, record_mod.week_label(dt.date.fromisoformat(period["start"])))
         except week_mod.WeekError:
             continue
         ads = (data.get("sources") or {}).get("google_ads") or {}
@@ -248,7 +220,9 @@ def measure_item(ws, item: dict, week: str) -> dict | None:
         return None
     tz = ws.config["timezone"]
     target = item.get("target") or {}
-    campaigns = target.get("campaigns") or ([target["campaign"]] if target.get("campaign") and target["campaign"] != "*" else [])
+    # batch/1 listed campaign names; batch/2 lists {name, resource_name} objects
+    named = [c.get("name") if isinstance(c, dict) else c for c in target.get("campaigns") or []]
+    campaigns = [c for c in named if c] or ([target["campaign"]] if target.get("campaign") and target["campaign"] != "*" else [])
     after_periods = weeks_after(applied, tz)
     before_periods = weeks_before(applied, tz)
     until = record_mod.week_period(week, tz)["end"]
@@ -261,17 +235,18 @@ def measure_item(ws, item: dict, week: str) -> dict | None:
 
 
 def measure_batches(ws, week: str) -> list[dict]:
-    """Write `measured` on every applied batch item; returns [{batch_id, n, measured}]."""
+    """Write `measured` on every applied item of mseo.batch/1 and mseo.batch/2 batches; returns [{batch_id, n,
+    measured}]."""
     from mseo.ads import batch as batch_mod
 
     folder = ws.path("data", "batches")
     out = []
     for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
         try:
-            batch = json.loads(path.read_text(encoding="utf-8"))
+            batch = fsutil.read_regular_json(path)
         except (OSError, ValueError):
             continue
-        if batch.get("schema_version") != "mseo.batch/1":
+        if batch.get("schema_version") not in (batch_mod.BATCH_V1, batch_mod.BATCH_SCHEMA):
             continue
         changed = False
         for item in batch.get("items", []):

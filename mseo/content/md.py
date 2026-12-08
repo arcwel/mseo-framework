@@ -20,7 +20,10 @@ from __future__ import annotations
 import html
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
+from mseo import fsutil
+from mseo.content.links import root_relative
 
 # The body cannot cross another "<!--", so a text of repeated openers is scanned once, not quadratically (audit L3).
 COMMENT_RE = re.compile(r"<!--((?:(?!<!--).)*?)-->", re.S)
@@ -43,7 +46,7 @@ def faq_headings(ws) -> dict:
 def author_of(ws) -> dict | None:
     """facts.json `author` {name, role, url} when present and complete, else None (the eeat gate reports it)."""
     try:
-        facts = json.loads(ws.file("facts").read_text(encoding="utf-8"))
+        facts = fsutil.read_regular_json(ws.file("facts"))
     except (OSError, ValueError):
         return None
     author = facts.get("author") if isinstance(facts, dict) else None
@@ -167,18 +170,22 @@ SAFE_SCHEMES = ("http:", "https:", "mailto:", "tel:")
 
 
 def _link(m: re.Match) -> str:
-    """Render [text](url); unsafe schemes (javascript:, data:, ...) keep the text only."""
+    """Render [text](url); unsafe schemes (javascript:, data:, ...) keep the text only. So does '//host/path': it
+    is a link to another host that the content check never saw as one (audit 1.3.0 N4)."""
     label, url = m.group(1), m.group(2)
     raw_url = html.unescape(url)
-    if not (raw_url.lower().startswith(SAFE_SCHEMES) or raw_url.startswith(("/", "#"))):
+    if not (raw_url.lower().startswith(SAFE_SCHEMES) or root_relative(raw_url) or raw_url.startswith("#")):
         return label
     return f'<a href="{html.escape(raw_url, quote=True)}">{label}</a>'
+
+
+INLINE_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
 
 
 def _inline(text: str) -> str:
     """Escape, then apply link / bold / italic. Order matters: escape first."""
     out = html.escape(text, quote=False)
-    out = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", _link, out)
+    out = INLINE_LINK_RE.sub(_link, out)
     out = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", out)
     out = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"<em>\1</em>", out)
     return out
@@ -241,6 +248,41 @@ def _blocks(md: str) -> list[str]:
             para.append(s); i += 1
     flush()
     return out
+
+
+# ------------------------------------------------------------------ the text as published
+
+@dataclass(frozen=True)
+class Published:
+    """A draft's words as the converted page says them (as_published)."""
+    text: str
+    shifts: tuple = ()  # ((line of `text`, draft lines a removed comment took out there), ...)
+
+    def line(self, n: int | None) -> int | None:
+        """The draft line that line `n` of `text` starts on."""
+        return None if n is None else n + sum(gone for at, gone in self.shifts if at < n)
+
+
+def as_published(md: str) -> Published:
+    """The draft as a visitor reads the page convert() makes of it, for the content gates (audit 1.3.0 N3): comments
+    removed exactly as convert() removes them, which joins whatever a comment split ('esti<!---->mate'); links
+    reduced to their text, line by line as _inline does; emphasis marks dropped ('esti**mate**'). A gate that reads
+    only the draft as written misses a phrase that the page then says whole. Stricter than the page on purpose:
+    every '*' goes, paired or not."""
+    kept, shifts, pos, line = [], [], 0, 1
+    for m in COMMENT_RE.finditer(md):
+        kept.append(md[pos:m.start()])
+        line += kept[-1].count("\n")
+        gone = m.group(0).count("\n")
+        if gone:
+            shifts.append((line, gone))
+        pos = m.end()
+    kept.append(md[pos:])
+    lines = (INLINE_LINK_RE.sub(r"\1", line) for line in "".join(kept).split("\n"))
+    text = "\n".join(lines).replace("*", "").replace("\u00a0", " ")
+    # A character the page does not show (zero-width space, soft hyphen, word joiner) splits a phrase for a gate and
+    # not for a visitor (pentest 2026-12-07, P1).
+    return Published("".join(c for c in text if unicodedata.category(c) != "Cf"), tuple(shifts))
 
 
 # ------------------------------------------------------------------ comments

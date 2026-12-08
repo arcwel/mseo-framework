@@ -189,3 +189,38 @@ def test_applied_batch_items_are_measured_before_and_after(root):
     assert saved["items"][0]["measured"]["campaigns"] == ["Campaign A"]
     # measured as of an earlier week: fewer after-weeks exist
     assert loop.measure_batches(ws, "2026-W47")[0]["measured"]["status"] == "incomplete"
+
+
+def test_batch_v2_items_are_measured_by_their_campaign_names(root):
+    """loop measures items in mseo.batch/1 and mseo.batch/2: a v2 target names its campaigns as {name, resource_name}."""
+    import json
+
+    from mseo import loop, week, workspace
+    from mseo.ads import batch as batch_mod
+    from mseo.run import record
+    from tests.conftest import FX
+    from tests.fakes import FakeKeychain
+    from tests.test_week import ADS, _run
+
+    ws = workspace.open("fx", keychain=FakeKeychain())
+    for k, wk in enumerate(["2026-W44", "2026-W46"]):
+        _run(ws, "google_ads", "ok", {"campaigns.csv": (list(ADS[0]), ADS)}, period=record.week_period(wk, FX["timezone"]),
+             minute=k)
+        week.assemble(ws, wk)
+    batch_id = "20261102T090000Z-fx-ab14"
+    camp = {"name": "Campaign A", "resource_name": "customers/1234567890/campaigns/101"}
+    applied = {"n": 1, "type": "negative_keyword", "target": {"campaign": "Campaign A", "text": "free kit", "match_type": "exact",
+               "campaigns": [camp]}, "before": None, "after": "free kit", "evidence": [], "expected_metric": "cost",
+               "item_hash": "0" * 64, "status": "applied", "applied_at": "2026-11-03T15:00:00Z", "appliable": True,
+               "change_ids": [f"{batch_id}-1-1"]}
+    drifted = {**applied, "n": 2, "status": "drifted", "detail": "changed since the proposal"}
+    drifted.pop("applied_at"), drifted.pop("change_ids")
+    batch_mod.save_batch(ws, {"schema_version": "mseo.batch/2", "batch_id": batch_id, "workspace": "fx", "week": "2026-W44",
+                              "created": "2026-11-02T09:00:00Z", "items": [applied, drifted]})
+    out = loop.measure_batches(ws, "2026-W46")
+    assert [o["n"] for o in out] == [1]  # only an applied item is measured
+    m = out[0]["measured"]
+    assert m["campaigns"] == ["Campaign A"] and (m["weeks_before"], m["weeks_after"]) == (1, 1)
+    saved = json.loads(ws.path("data", "batches", f"{batch_id}.json").read_text())
+    assert saved["schema_version"] == "mseo.batch/2" and "measured" in saved["items"][0] and "measured" not in saved["items"][1]
+

@@ -214,3 +214,103 @@ def test_weeks_of_month_are_the_iso_weeks_touching_it():
     assert weeks[0] == "2026-W40" and weeks[-1] == "2026-W44" and len(weeks) == 5
     assert report.month_period("2026-10") == (dt.date(2026, 10, 1), dt.date(2026, 10, 31))
     assert report.previous_month("2026-01") == "2025-12"
+
+
+def test_business_profile_and_rankings_say_not_available_this_month(ws):
+    _fill(ws, MONTH)  # search, visits and ads only: week assemble marks the other two not available
+    notes = report.build(ws, MONTH)["report"].split("## Notes")[1]
+    assert "Google Business Profile: not available this month" in notes
+    assert "Search rankings: not available this month" in notes
+
+
+def test_business_profile_pulled_every_week_has_no_note(ws):
+    minute = 0
+    for w in _weeks(MONTH):
+        period = record.week_period(w, FX["timezone"])
+        for s in ("business_profile", "open_seo"):
+            _run(ws, s, "ok", {"rows.csv": (["id"], [{"id": "1"}])}, period=period, minute=minute)
+            minute += 1
+    _fill(ws, MONTH, minute=minute)
+    notes = report.build(ws, MONTH)["report"].split("## Notes")[1]
+    assert "Google Business Profile" not in notes and "Search rankings" not in notes
+
+
+def test_v2_item_states_feed_the_changes_and_the_plan(ws):
+    """batch/2: applied_at is a UTC time; only applied items are changes and only proposed or approved ones are plan;
+    rejected, expired, drifted, invalid, failed and unconfirmed items are neither."""
+    folder = ws.path("data", "batches")
+    folder.mkdir(parents=True, exist_ok=True)
+    base = {"before": {}, "after": {}, "evidence": [], "expected_metric": "x", "reversible": True, "item_hash": "0" * 64,
+            "appliable": True}
+    items = [{**base, "n": 1, "type": "negative_keyword", "target": {"campaign": "Campaign A", "text": "jobs"},
+              "status": "applied", "applied_at": "2026-10-20T15:00:00Z"},
+             {**base, "n": 2, "type": "budget", "target": {"campaign": "Campaign B"}, "status": "approved"}]
+    items += [{**base, "n": n, "type": "pause_keyword", "target": {"campaign": "Campaign C", "text": f"kw{n}"}, "status": s}
+              for n, s in enumerate(("rejected", "expired", "drifted", "invalid", "failed", "unconfirmed"), 3)]
+    (folder / "20261019T090000Z-fx-ab12.json").write_text(json.dumps(
+        {"schema_version": "mseo.batch/2", "batch_id": "20261019T090000Z-fx-ab12", "workspace": "fx", "week": "2026-W43",
+         "created": "2026-10-19T09:00:00Z", "source_run_ids": [], "items": items}))
+    assert [i["n"] for i in report.applied_items(ws, MONTH, _weeks(MONTH))] == [1]
+    assert report.applied_items(ws, "2026-11", report.weeks_of_month("2026-11")) == []
+    assert [i["n"] for i in report.open_items(ws)] == [2]
+
+
+def test_a_proposal_repeated_in_several_batches_is_planned_once(ws):
+    """Weekly batches that propose the same terms again (an older batch not expired: batch/1, damaged, approved) are
+    one ask each in the month plan and the customer's count, held by the newest batch (seen 2026-11: 14 terms x 4)."""
+    folder = ws.path("data", "batches")
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def terms(*words):
+        return [{"n": n, "type": "negative_keyword", "target": {"text": w, "level": "account", "campaigns": [f"C{n}"]},
+                 "expected_metric": "fewer off-intent clicks", "status": "proposed"} for n, w in enumerate(words, 1)]
+
+    for batch_id, items in (("20261102T090000Z-fx-aaaa", terms("free", "jobs")),
+                            ("20261109T090000Z-fx-bbbb", terms("free", "jobs")),
+                            ("20261116T090000Z-fx-cccc", terms("free", "diy"))):
+        (folder / f"{batch_id}.json").write_text(json.dumps({"batch_id": batch_id, "items": items}))
+    asks = sorted((i["target"]["text"], i["n"]) for i in report.open_items(ws))
+    assert asks == [("diy", 2), ("free", 1), ("jobs", 2)]
+    assert [i["target"]["campaigns"] for i in report.open_items(ws) if i["target"]["text"] == "free"] == [["C1"]]
+
+
+
+# ---------------------------------------------------------------- re-audit 2026-11-26 N4: a bad number in a file
+
+@pytest.mark.parametrize("bad", ["abc", "1e999", {"x": 1}, [1]])
+def test_a_non_numeric_budget_prints_as_not_a_number_and_the_month_report_still_builds(ws, bad):
+    _fill(ws, MONTH)
+    items = [{**ITEMS[1], "before": {"budget": bad}, "after": {"budget": bad}},
+             {**ITEMS[1], "n": 3, "status": "applied", "applied_at": "2026-10-16", "before": {"budget": bad},
+              "after": {"budget": 30.0}, "measured": {"before": {"cost": bad}, "after": {"cost": 31.5}, "weeks_after": bad}}]
+    _batch(ws, items)
+    text = report.build(ws, MONTH)["report"]
+    plan = text.split("## Next month plan")[1].split("## Notes")[0]
+    assert f"from {report.BAD_NUMBER} to {report.BAD_NUMBER}" in plan
+    ads = text.split("## Ads")[1].split("## Content")[0]
+    assert f"from {report.BAD_NUMBER} to 30" in ads and f"cost {report.BAD_NUMBER} -> 31.50" in ads
+
+
+@pytest.mark.parametrize("bad", ["abc", "1e999", {"x": 1}, [1], float("inf"), float("nan")])
+def test_every_number_read_from_the_month_s_files_may_be_damaged_and_the_report_still_builds(ws, bad):
+    """Week files are read without their schema here: any figure, channel, campaign or AI summary may be a string,
+    an object or infinite. The totals it feeds say "not a number in the file"; every section still renders."""
+    _fill(ws, PREV)
+    _fill(ws, MONTH, minute=100, scale=2)
+    for w in (_weeks(MONTH)[0], _weeks(PREV)[0]):
+        path = ws.path("data", "weeks", f"{w}.json")
+        data = json.loads(path.read_text())
+        for entry in data["sources"].values():
+            entry["metrics"] = {k: bad for k in entry["metrics"]}
+        data["sources"]["ga4"]["by_channel"] = {"Organic Search": {"sessions": bad}, "Direct": bad}
+        data["sources"]["ai_visibility"] = {"status": "ok", "run_id": "r", "metrics": {}, "complete": True,
+                                            "summary": {"answers": 4, "mentions": bad, "citations": bad}}
+        path.write_text(json.dumps(data))
+    _log(ws, articles=[{"slug": "a", "title": "A", "status": "published", "date": "2026-10-10",
+                        "measured_28d": {"clicks": bad, "weeks_counted": bad}}])
+    text = report.build(ws, MONTH)["report"]
+    for h in ("## Search", "## Website visits", "## Ads", "## Content", "## AI answers", "## Notes"):
+        assert h in text, h
+    assert report.BAD_NUMBER in text.split("## Search")[1].split("## Website visits")[0]
+    assert report.BAD_NUMBER in text.split("## AI answers")[1].split("## Next month")[0]
+    assert not re.search(r"\b(nan|inf)\b", text, re.I)

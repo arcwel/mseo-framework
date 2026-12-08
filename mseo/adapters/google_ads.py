@@ -13,6 +13,7 @@ import datetime as dt
 from pathlib import Path
 
 from mseo.adapters.export import ExportError, LayoutChanged, number, write_table
+from mseo import fsutil
 
 SOURCE = "google_ads"
 LAG_DAYS = 3  # conversions keep arriving for a few days
@@ -35,7 +36,7 @@ def _range(line: str) -> tuple[str, str]:
 
 def parse(path: Path) -> dict:
     try:
-        lines = path.read_text(encoding="utf-8-sig").splitlines()
+        lines = fsutil.read_regular_text(path, encoding="utf-8-sig").splitlines()
     except (OSError, UnicodeDecodeError) as exc:
         raise ExportError(f"{path.name} could not be read ({exc})") from None
     if len(lines) < 3:

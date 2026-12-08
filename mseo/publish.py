@@ -1,10 +1,15 @@
 """publish: `mseo publish DRAFT`, the only publish path for articles and Business Profile posts (ported from the earlier house publish script).
 
-    mseo publish drafts/post.md --workspace S --kind article --slug my-post --approved "NAME 2026-01-15" [--dates-confirmed]
-    mseo publish drafts/gbp_A.txt --workspace S --kind gbp --approved "NAME 2026-01-15"                    # text + slot
-    mseo publish drafts/gbp_A.txt --workspace S --kind gbp --approved "NAME 2026-01-15" --confirm-live URL  # after scheduling
+    mseo content approve drafts/post.md --workspace S --kind article --slug my-post --by NAME   # the operator, first
+    mseo publish drafts/post.md --workspace S --kind article --slug my-post [--dates-confirmed]
+    mseo publish drafts/gbp_A.txt --workspace S --kind gbp                    # text + slot
+    mseo publish drafts/gbp_A.txt --workspace S --kind gbp --confirm-live URL  # after scheduling
 
-Steps: (1) re-run `content check` and refuse anything but pass, or a missing --approved; (2) show each event date
+The approval is a record, not a flag (content/approval.py): written by the operator outside the workspaces root and
+bound to the draft's bytes, the slug and the site. Without a matching live record publish refuses; the old free-text
+--approved is accepted and ignored.
+
+Steps: (1) require the approval record, re-run `content check` and refuse anything but pass; (2) show each event date
 from the research sidecar with its source link, stop unless --dates-confirmed, then write `rechecked: DATE` into the
 research file; (3) log the piece as `publishing` with the checked hash; (4) article: post it to cms.site with the
 workspace's Keychain credential, Business Profile: print the text and next slot and exit with status awaiting-live;
@@ -28,6 +33,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from mseo.cms import wordpress
+from mseo.content import approval as approval_mod
 from mseo.content import check as check_mod
 from mseo.content import dupes
 from mseo.content import log as log_mod
@@ -35,6 +41,7 @@ from mseo.content.links import URL_RE, check_url
 from mseo.exits import EXIT_COULD_NOT_RUN, EXIT_EXISTS, EXIT_FAIL, EXIT_OK
 from mseo.fsutil import write_atomic
 from mseo.site_checks import indexnow
+from mseo import fsutil
 
 GOOGLE_HOSTS = ("business.google.com", "g.page", "maps.app.goo.gl", "google.com")
 DAY_NAMES = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
@@ -57,9 +64,8 @@ def refuse(messages, status="refused", **extra) -> dict:
 def find_entry(ws, kind: str, draft_text: str, slug: str):
     """The draft's own log entry: an article by slug; a GBP post by its first line (the log keeps a lower-cased,
     often cut-off copy of it). The newest match wins."""
-    import json
 
-    log = json.loads(ws.file("content_log").read_text(encoding="utf-8"))
+    log = fsutil.read_regular_json(ws.file("content_log"))
     if kind == "article":
         return next((a for a in reversed(log.get("articles", [])) if slug and a.get("slug") == slug), None)
     first = dupes.norm(next((l for l in draft_text.splitlines() if l.strip()), ""))
@@ -87,7 +93,7 @@ def event_sources(research_text: str, dates) -> list:
 
 def mark_rechecked(path: Path, dates, on: dt.date) -> None:
     """Add or refresh `rechecked: YYYY-MM-DD` on each event line; temp file then replace."""
-    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    lines = fsutil.read_regular_text(path).splitlines(keepends=True)
     for i, line in enumerate(lines):
         if any(str(d) in line for d in dates):
             body, nl = line.rstrip("\n"), "\n" if line.endswith("\n") else ""
@@ -189,9 +195,11 @@ def publish(ws, args, *, indexnow_sender=None) -> dict:
                            "publish does not update a live piece: edit it in WordPress, or log the new text under a new slug"],
                           status="published", url=entry.get("url"))
         return done(EXIT_OK, "published", [f"already published: {entry.get('url', '(no url logged)')}"], url=entry.get("url"))
-    if not args.approved:
-        return refuse(['refused: --approved "NAME DATE" is required'])
     resuming = entry.get("status") == "publishing"
+    # the operator's record for exactly these bytes and this site; the free-text --approved proves nothing (ignored)
+    approved, why = approval_mod.matching(ws, draft, args.kind, args.slug)
+    if approved is None:
+        return refuse([f"refused: {why}"])
     if args.confirm_live and args.kind == "article" and not resuming:
         return refuse(["refused: --confirm-live is for a Business Profile post, or an article already publishing"])
     if args.confirm_live and args.kind == "gbp" and not is_google_post_url(args.confirm_live):
@@ -214,7 +222,7 @@ def publish(ws, args, *, indexnow_sender=None) -> dict:
     if not resuming:
         side, research = check_mod.research_file(draft, ws)
         dates = [str(d) for d in side.get("event_dates", [])]
-        for d, src in event_sources(research.read_text(encoding="utf-8"), dates):
+        for d, src in event_sources(fsutil.read_regular_text(research), dates):
             msgs.append(f"event date {d}: confirm at {src or '(no source link in the research file)'}")
         if dates and not args.dates_confirmed:
             return refuse(msgs + ["stopped: confirm each date at its source today, then re-run with --dates-confirmed"])
@@ -232,8 +240,9 @@ def publish(ws, args, *, indexnow_sender=None) -> dict:
     if args.kind == "article" and not args.confirm_live:
         wordpress.credentials(ws)  # a missing or mismatched credential stops here, before anything is logged
 
-    # step 3
-    log_update(ws, args.kind, entry, args.slug, "publishing", check_sha=draft.sha, approved=args.approved)
+    # step 3 (the mark on the operator's record is what lets a resume outlive the approval's expiry)
+    approved = approval_mod.mark_started(ws, approved)
+    log_update(ws, args.kind, entry, args.slug, "publishing", check_sha=draft.sha, approved=approval_mod.label(approved))
     msgs.append("logged: publishing")
 
     # step 4
@@ -313,7 +322,7 @@ def register(sub, parents) -> None:
     p.add_argument("--slug", default="", help="Article slug (WordPress and the content log)")
     p.add_argument("--query", default="", help="Passed to the duplicate check")
     p.add_argument("--theme", default="", help="Passed to the duplicate check")
-    p.add_argument("--approved", help='Who approved it and when, e.g. "NAME 2026-01-15"')
+    p.add_argument("--approved", help="Ignored: the approval is the record written by mseo content approve")
     p.add_argument("--dates-confirmed", action="store_true", help="Each event date was confirmed at its source today")
     p.add_argument("--confirm-live", metavar="URL", help="Finish a scheduled post: verify URL loads, then log published")
     p.set_defaults(func=cmd_publish, command_id="publish")

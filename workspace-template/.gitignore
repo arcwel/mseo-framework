@@ -6,3 +6,5 @@
 .mseo/
 # content log lock (mseo content log / publish)
 data/.*.lock
+# test-mode runs (mseo run weekly --test) keep their records here, apart from production
+data/**/_test/

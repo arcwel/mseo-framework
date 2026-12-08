@@ -18,6 +18,10 @@ class FakeKeychain:
         self.calls.append(("exists", service, account))
         return (service, account) in self.items
 
+    def probe_read(self, service: str, account: str) -> None:
+        """An unlocked Keychain: the read succeeds (or finds no item) and nothing comes back."""
+        self.calls.append(("probe_read", service, account))
+
     def get(self, service: str, account: str) -> dict:
         self.calls.append(("get", service, account))
         if (service, account) not in self.items:
@@ -29,6 +33,10 @@ class FakeKeychain:
         if (service, account) in self.items and not replace:
             raise SecretExists(f"Keychain item {service} exists")
         self.items[(service, account)] = json.dumps(payload)
+
+    def delete(self, service: str, account: str) -> bool:
+        self.calls.append(("delete", service, account))
+        return self.items.pop((service, account), None) is not None
 
 
 class FakeWordPress:
@@ -96,3 +104,44 @@ class FakeWordPress:
         return [{"id": 1, "slug": "a-post", "date": "2026-11-01T09:00:00", "status": "publish",
                  "title": {"rendered": "A &amp; post"}, "content": {"rendered": "<p>Body&nbsp;text</p>"},
                  "link": f"{site}/a-post/"}]
+
+
+class FakeGoogleApi:
+    """Google's token endpoint and the calls each adapter's prove() makes (Search Console sites, the Google Ads
+    customer row, GA4's one-row runReport, the Business Profile location), for one workspace's configured accounts. `override` maps a URL
+    prefix to a fixed (status, body); `refused` names URL prefixes that fail as a network error. `calls` records
+    (method, url) in order."""
+
+    def __init__(self, config: dict, *, override: dict | None = None, refused=(), ads_seen: str | None = None):
+        accounts = config["accounts"]
+        self.site = (accounts.get("search_console") or {}).get("id")
+        self.ads = "".join(ch for ch in str((accounts.get("google_ads") or {}).get("id", "")) if ch.isdigit())
+        self.ads_seen = ads_seen or self.ads
+        self.location = (accounts.get("business_profile") or {}).get("id")
+        self.property = (accounts.get("ga4") or {}).get("id")
+        self.override, self.refused = override or {}, tuple(refused)
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self, method, url, headers, body, timeout):
+        from mseo import google_api
+        from mseo.adapters import business_profile_api, ga4_api, google_ads_api, search_console_api
+
+        self.calls.append((method, url))
+        if url.startswith(self.refused):
+            raise OSError("connection refused (fake)")
+        for prefix, (status, answer) in self.override.items():
+            if url.startswith(prefix):
+                return status, json.dumps(answer).encode()
+        if url == google_api.TOKEN_URI:
+            return 200, json.dumps({"access_token": "at", "expires_in": 3600}).encode()
+        if url == f"{search_console_api.BASE}/sites":
+            return 200, json.dumps({"siteEntry": [{"siteUrl": self.site, "permissionLevel": "siteOwner"}]}).encode()
+        if url == f"{google_ads_api.BASE}/customers/{self.ads}/googleAds:search":
+            return 200, json.dumps({"results": [{"customer": {"id": self.ads_seen,
+                                                              "descriptiveName": "Fixture"}}]}).encode()
+        if url == f"{ga4_api.BASE}/properties/{self.property}:runReport" and json.loads(body) == ga4_api.PROOF_BODY:
+            return 200, json.dumps({"metricHeaders": [{"name": "sessions", "type": "TYPE_INTEGER"}],
+                                    "rows": [{"metricValues": [{"value": "3"}]}], "rowCount": 1}).encode()
+        if url.startswith(f"{business_profile_api.INFO_BASE}/locations/{self.location}"):
+            return 200, json.dumps({"name": f"locations/{self.location}", "title": "Fixture"}).encode()
+        raise AssertionError(f"unexpected {method} {url}")

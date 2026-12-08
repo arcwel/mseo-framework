@@ -2,12 +2,16 @@
 only when its totals match a totals read in the Chrome tool output on a page of the attested account (same account
 key in the tab list URL)."""
 
+import pytest
+
 from mseo.adapters import browser_pull
 from mseo.browser import tie
 from tests.fake_agent import FakeRunner, export_metrics, keyed, tab_list, totals_text
 from tests.test_attest import body, call, comp, read
 from tests.test_browser_pull import NOW, SC, SC_PAGE, SIGN_IN, _zip_bytes, sc_snapshot, ws  # noqa: F401
 from tests.test_export_pull import W44
+
+pytestmark = pytest.mark.usefixtures("browser_agent")  # dormant browser agent code
 
 
 def test_each_source_has_an_account_key_in_its_url():
@@ -23,7 +27,7 @@ def _pull(ws, tmp_path, calls):
     export = _zip_bytes(tmp_path)
     files = {"snapshot-search_console.txt": sc_snapshot(SC), "Performance-search.zip": export}
     run = FakeRunner(files, calls=calls)
-    seq = iter([FakeRunner(SIGN_IN), run])
+    seq = iter([FakeRunner(SIGN_IN), run, run])  # a refused tie gets one fresh try, which reads the same
     return browser_pull.pull(ws, "search_console", W44, runner=lambda argv, **kw: next(seq)(argv, **kw), now=NOW)[1]
 
 
@@ -55,6 +59,7 @@ def test_an_export_whose_totals_differ_from_the_page_is_refused(ws, tmp_path):
     calls = [call("read_page", _totals(tmp_path, scale=3)), tab_list(keyed("search_console", SC_PAGE))] + _ours()
     rec = _pull(ws, tmp_path, calls)
     assert rec["status"] == "unverified_account" and "differ" in rec["error"]
+    assert rec["retry_of"]["status"] == "unverified_account"  # tried twice, refused both times
 
 
 def test_no_totals_read_in_the_stream_is_refused(ws, tmp_path):

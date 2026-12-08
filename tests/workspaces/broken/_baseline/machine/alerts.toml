@@ -1,0 +1,3 @@
+to = "ops@example.test"
+from = "mseo@example.test"
+heartbeat_url = "https://hc.example/ping/t"

@@ -15,7 +15,6 @@ Exit 0 written · 2 the draft exists · 3 a bad slug, an unknown token or a miss
 
 from __future__ import annotations
 
-import json
 import re
 import sys
 
@@ -23,6 +22,7 @@ from mseo.content import places, recipes
 from mseo.fsutil import write_atomic, write_json_atomic
 from mseo.exits import EXIT_COULD_NOT_RUN, EXIT_EXISTS, EXIT_OK
 from mseo.workspace import WorkspaceError
+from mseo import fsutil
 
 TOKEN_RE = re.compile(r"\{\{\s*([\w.\[\]]+)\s*\}\}")
 MARKER_RE = re.compile(r"^\s*<!--\s*block:\s*([\w-]+)\s*-->\s*$", re.M)
@@ -50,7 +50,7 @@ def this_week() -> str:
 
 def author_tokens(ws) -> dict:
     try:
-        facts = json.loads(ws.file("facts").read_text(encoding="utf-8"))
+        facts = fsutil.read_regular_json(ws.file("facts"))
     except (OSError, ValueError) as exc:
         raise NewError(f"facts.json could not be read ({exc})") from exc
     author = facts.get("author") if isinstance(facts, dict) else None
@@ -89,7 +89,7 @@ def decision_used(text: str, kind: str) -> str:
 
 def newest_post_link(ws) -> str | None:
     try:
-        posts = json.loads(ws.file("wp_posts").read_text(encoding="utf-8"))
+        posts = fsutil.read_regular_json(ws.file("wp_posts"))
     except (OSError, ValueError, KeyError):
         return None
     posts = [p for p in posts if isinstance(p, dict) and p.get("slug")] if isinstance(posts, list) else []
@@ -126,7 +126,7 @@ def tokens_for(ws, args, rec: dict, week: str, needed=None) -> dict:
     if wants("locations[0]") and (not locations or not locations[0].get("footer")):
         raise NewError("missing fact locations[0].footer in customer.json")
     rel = research_file(ws, week)
-    used = (args.used or "").strip() or decision_used(ws.path(rel).read_text(encoding="utf-8"), args.kind)
+    used = (args.used or "").strip() or decision_used(fsutil.read_regular_text(ws.path(rel)), args.kind)
     if not used:
         raise NewError(f"missing research.used: {rel} has no Decision line for this kind; pass --used")
     area = (args.area or "").strip() or (places.location_city(locations[0]) if locations else "")

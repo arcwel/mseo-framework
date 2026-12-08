@@ -171,7 +171,7 @@ def _seq(*runners):
     return run
 
 
-def test_a_forged_account_snapshot_is_unverified_and_keeps_nothing(ws, tmp_path):
+def test_a_forged_account_snapshot_is_unverified_and_keeps_nothing(browser_agent, ws, tmp_path):
     forged = {"snapshot-search_console.txt": sc_snapshot(SC), "export.zip": _zip_bytes(tmp_path)}
     run = FakeRunner(forged, calls=read(body(FOREIGN)))
     _, rec, _ = browser_pull.pull(ws, "search_console", W44, runner=_seq(FakeRunner(SIGN_IN), run), now=NOW)
@@ -181,20 +181,20 @@ def test_a_forged_account_snapshot_is_unverified_and_keeps_nothing(ws, tmp_path)
     assert rec["files"] == []
 
 
-def test_an_honest_pull_still_passes(ws, tmp_path):
+def test_an_honest_pull_still_passes(browser_agent, ws, tmp_path):
     run = FakeRunner({"snapshot-search_console.txt": sc_snapshot(SC), "export.zip": _zip_bytes(tmp_path)})
     _, rec, _ = browser_pull.pull(ws, "search_console", W44, runner=_seq(FakeRunner(SIGN_IN), run), now=NOW)
     assert rec["status"] == "ok"
 
 
-def test_a_pull_that_opened_a_foreign_page_is_unverified(ws, tmp_path):
+def test_a_pull_that_opened_a_foreign_page_is_unverified(browser_agent, ws, tmp_path):
     run = FakeRunner({"snapshot-search_console.txt": sc_snapshot(SC), "export.zip": _zip_bytes(tmp_path)},
                      urls=["data:text/html,forged"])
     _, rec, _ = browser_pull.pull(ws, "search_console", W44, runner=_seq(FakeRunner(SIGN_IN), run), now=NOW)
     assert rec["status"] == "unverified_account"
 
 
-def test_a_forged_sign_in_page_is_unverified(ws):
+def test_a_forged_sign_in_page_is_unverified(browser_agent, ws):
     real = ACCOUNT_PAGE.format(name="Other", email="someone@fy-other.example")
     run = FakeRunner(SIGN_IN, calls=[call("get_page_text", real)])
     out = identity.sign_in_check(ws, "search_console", period=W44, runner=run, now=NOW)
@@ -202,16 +202,16 @@ def test_a_forged_sign_in_page_is_unverified(ws):
     assert not ws.path("data", "inbox", identity.SIGN_IN_SNAPSHOT).exists()
 
 
-def test_a_list_with_foreign_ids_removed_is_refused(ws):
+def test_a_list_with_foreign_ids_removed_is_refused(browser_agent, ws):
     honest, edited = sc_list(SC, FOREIGN), sc_list(SC)
     run = FakeRunner({"snapshot-search_console-list.txt": edited},
                      calls=read(honest.split("\n", 1)[1], "https://search.google.com/search-console"))
     result, detail, entry, _ = identity._list_one(ws, "search_console", FX["identity"]["email"], run,
                                                   ws.path("data", "runs", "x"), False)
-    assert result == "error" and "Chrome tool" in detail and entry is None
+    assert result == "unverified_account" and "Chrome tool" in detail and entry is None
 
 
-def test_business_profile_checks_the_stream_too(ws, monkeypatch):
+def test_business_profile_checks_the_stream_too(browser_agent, ws, monkeypatch):
     def rows(i):
         return [{"id": i, "name": "a", "address": "b", "verification": "c"}], None
     monkeypatch.setattr(business_profile.extract, "bp_locations", lambda text: (
@@ -350,3 +350,22 @@ def test_a_url_line_that_is_not_an_address_is_not_a_reached_url():
     assert attest.reached_urls([call("get_page_text", text)]) == [SC_URL]
     for evil in ("https://evil.example/", "javascript:alert(1)", "evil.example/x"):
         assert check(SC, [call("get_page_text", f"Title: x\n---\nURL: {evil}")] + read(body(SC)))[1] == "off_site", evil
+
+
+# ---------------------------------------------------------------- launchd run 2026-11-15: say which tabs were used
+
+def test_tab_trail_names_each_page_call_and_its_tab():
+    calls = [call("tabs_create_mcp", "tab 7", url="https://myaccount.google.com/"),
+             comp(action="left_click", tabId=7), call("get_page_text", "x"), tabs("https://myaccount.google.com/")]
+    trail = attest.tab_trail(calls)
+    assert trail == "tabs_create_mcp, computer.left_click@7, get_page_text@default, tabs_context_mcp"
+
+
+def test_tab_trail_is_capped():
+    calls = [comp(action="left_click", tabId=i) for i in range(100)]
+    assert len(attest.tab_trail(calls)) <= attest.TRAIL_CHARS + 1
+
+
+def test_tab_trail_keeps_only_known_actions_and_int_tabs():
+    calls = [comp(action="x<script>@evil.example", tabId="7; ok"), comp(action="left_click", tabId=7)]
+    assert attest.tab_trail(calls) == "computer.?@?, computer.left_click@7"

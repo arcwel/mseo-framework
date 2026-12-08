@@ -37,7 +37,7 @@ def test_operator_deny_list_is_read_with_comments_and_home(tmp_path, monkeypatch
 
 def test_operator_paths_are_denied_to_read_tools_and_the_sandbox(root, tmp_path):
     extra = tmp_path / "legacy-data"
-    s = seal.generate_settings("fx", ["fy"], root, extra_deny=[extra])
+    s = seal.generate_settings("fx", root, extra_deny=[extra])
     assert f"Read(/{extra}/**)" in s["permissions"]["deny"] and f"Edit(/{extra}/**)" in s["permissions"]["deny"]
     assert str(extra) in s["sandbox"]["filesystem"]["denyRead"]
 
@@ -98,7 +98,7 @@ def test_unique_identifiers_pass(root, chrome_state):
 # H1. MCP tools (shell servers, file servers, Drive, browsers) bypass Read rules and the sandbox: all denied
 
 def test_sealed_settings_deny_every_mcp_tool(root):
-    assert "mcp__*" in seal.generate_settings("fx", ["fy"], root)["permissions"]["deny"]
+    assert "mcp__*" in seal.generate_settings("fx", root)["permissions"]["deny"]
 
 
 def test_sealed_workspace_on_disk_denies_mcp(root, chrome_state):
@@ -110,5 +110,5 @@ def test_sealed_workspace_on_disk_denies_mcp(root, chrome_state):
 # M1 / M5. the Keychain CLI anywhere in a command, and the publish approval flag, are denied to the agent
 
 def test_keychain_and_approval_rules_match_anywhere(root):
-    deny = seal.generate_settings("fx", ["fy"], root)["permissions"]["deny"]
+    deny = seal.generate_settings("fx", root)["permissions"]["deny"]
     assert "Bash(*security *-generic-password*)" in deny and "Bash(*--approved*)" in deny

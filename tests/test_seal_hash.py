@@ -5,12 +5,23 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from mseo import doctor, seal, workspace
 from mseo.exits import EXIT_FAIL
 from tests.conftest import FX, FY, edit_config
 from tests.fakes import FakeKeychain
 from tests.test_doctor_and_new import WP, chrome_state, healthy  # noqa: F401 - fixtures
 from tests.test_seal import passing_live_test
+
+
+@pytest.fixture(autouse=True)
+def _mac_wake_covers_the_schedule(monkeypatch):
+    """Doctor's `Mac wake scheduled` item reads the Mac's repeating wake: here it is a daily wake at 00:00, which
+    covers any schedule, so these tests never read this Mac's real pmset."""
+    from mseo.runner import wake
+
+    monkeypatch.setattr(wake, "_read_sched", lambda: "Repeating power events:\n  wakepoweron at 12:00AM every day\n")
 
 
 def _sealed(root, chrome_state):
@@ -51,17 +62,18 @@ def test_a_seal_without_the_hashes_is_stale(root, chrome_state):
     assert any("predates" in p for p in seal.check_seal(ws))
 
 
-def test_doctor_refuses_a_shared_chrome_profile(healthy, chrome_state, root):
+def test_doctor_refuses_a_shared_chrome_profile(dormant_browser, healthy, chrome_state, root):
     ws, _ = healthy
     edit_config(root, "fy", lambda c: c["identity"].update(chrome_profile=FX["identity"]["chrome_profile"]))
+    before = (root / "fx" / "customer.json").read_text()
     report = doctor.run(ws, chrome_state=chrome_state)
     check = next(c for c in report.checks if c["check"] == "identity unique across workspaces")
     assert not check["ok"] and "fy" in check["detail"] and FX["identity"]["chrome_profile"] in check["detail"]
     assert report.code == EXIT_FAIL
-    assert json.loads((root / "fx" / "customer.json").read_text()) == FX  # doctor writes nothing to customer.json
+    assert (root / "fx" / "customer.json").read_text() == before  # doctor writes nothing to customer.json
 
 
-def test_doctor_refuses_a_shared_identity_email(healthy, chrome_state, root):
+def test_doctor_refuses_a_shared_identity_email(dormant_browser, healthy, chrome_state, root):
     ws, _ = healthy
     edit_config(root, "fy", lambda c: c["identity"].update(email=FX["identity"]["email"]))
     report = doctor.run(ws, chrome_state=chrome_state)
@@ -70,7 +82,7 @@ def test_doctor_refuses_a_shared_identity_email(healthy, chrome_state, root):
     assert report.code == EXIT_FAIL
 
 
-def test_doctor_passes_when_identities_differ(healthy, chrome_state):
+def test_doctor_passes_when_identities_differ(dormant_browser, healthy, chrome_state):
     ws, _ = healthy
     report = doctor.run(ws, chrome_state=chrome_state)
     assert next(c for c in report.checks if c["check"] == "identity unique across workspaces")["ok"]

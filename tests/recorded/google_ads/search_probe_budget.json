@@ -1,0 +1,12 @@
+{
+  "results": [
+    {
+      "campaignBudget": {
+        "resourceName": "customers/1234567890/campaignBudgets/5550001",
+        "amountMicros": "25000000"
+      }
+    }
+  ],
+  "fieldMask": "campaignBudget.resourceName,campaignBudget.amountMicros",
+  "queryResourceConsumption": "120"
+}

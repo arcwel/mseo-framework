@@ -14,10 +14,11 @@ and the rows. A tab whose first line or columns are not these is `layout_changed
 docs.google.com URL the agent navigated to must carry the configured sheet ID (`seen_via: sheet:<id>`); a URL to any
 other sheet, or to a host outside Google, makes the run `unverified_account` and nothing is kept.
 
-Beyond the ten report tables (TABLES) the script writes three non-data tabs, optional here: `_manifest` (table, rows,
-gid), `_errors` (table, error: one row per GAQL that failed; the run record carries them under `checks` and is then
-incomplete) and `applied_log` (applied_at, batch_id, n, type, target, result; what the script did with the pasted
-approved_changes rows, read back by `mseo actions status`).
+Beyond the ten report tables (TABLES) the script writes two non-data tabs, optional here: `_manifest` (table, rows,
+gid) and `_errors` (table, error: one row per GAQL that failed; the run record carries them under `checks` and is then
+incomplete). The script is read-only now (approved changes go through the Ads API), so it writes no `applied_log`; a
+Sheet made by an older script may still carry one (applied_at, batch_id, n, type, target, result), which is accepted
+and kept but read by nothing.
 
 Auction insights is not available to Ads Scripts (no GAQL view, no AdsApp report), so no table carries it.
 """
@@ -31,20 +32,21 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from mseo import identity
+from mseo import identity, seal
 from mseo.adapters import export
 from mseo.adapters.export import ExportError, LayoutChanged, write_table
+from mseo.browser import ab
 from mseo.browser import attest
 from mseo.browser import run as browser_run
-from mseo.exits import EXIT_FAIL, EXIT_OK
 from mseo.run import record as run_record
+from mseo import fsutil
 
 SOURCE = "google_ads"
+FALLBACK_USED = "fallback_used"  # the class of an ok pull the API fell back to (run/classes.py)
 PROMPT = "export_google_ads_sheet"
 LAG_DAYS = 3  # conversions keep arriving for a few days
 MARKER = "# mseo.ads_sheet/1"
 SHEET_HOST = "docs.google.com"
-EXIT_EXISTS = 2
 MICROS = 1_000_000
 
 # kinds: text (kept as written), micros (currency units, 2 decimals), num (number), flag (true/false text)
@@ -192,7 +194,7 @@ def _value(text: str, kind: str):
 def parse_tab(path: Path) -> dict:
     """{table, customer_id, start, end, generated, rows} from one downloaded tab."""
     try:
-        text = Path(path).read_text(encoding="utf-8-sig")
+        text = fsutil.read_regular_text(Path(path), encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
         raise ExportError(f"{Path(path).name} could not be read ({exc})") from None
     try:
@@ -326,10 +328,50 @@ def _why(reason: str) -> str:
 
 # ---------------------------------------------------------------- the pull
 
+DOWNLOAD_WAIT_S = 60  # one export tab: from opening the URL to the file in the inbox
+DOWNLOAD_POLL_S = 0.5
+
+
+def phase_urls(sheet_id: str, gids: dict[str, int] | None) -> list[str]:
+    """The export URLs of one phase: the manifest alone, or every table the manifest lists."""
+    return [tab_url(sheet_id, g) for g in (gids.values() if gids else [MANIFEST_GID])]
+
+
+def _download_by_driver(ws, urls: list[str], since: float) -> tuple[list[Path], str | None]:
+    """Open each URL in Chrome by agent-browser, one at a time, and wait for its file: (files, None), or
+    ([], error) after discarding what arrived. Raises ab.Unavailable when Chrome cannot be reached that way."""
+    driver = ab.for_run(ws, SOURCE)
+    got: list[Path] = []
+    try:
+        return _download_each(ws, driver, urls, since, got)
+    except ab.Unavailable:
+        _discard(_new_files(ws, since))  # the agent that runs next must not count these
+        driver.close_tab()
+        raise
+
+
+def _download_each(ws, driver, urls: list[str], since: float, got: list[Path]) -> tuple[list[Path], str | None]:
+    for url in urls:
+        before = len(got)
+        driver.open_download(url)
+        deadline = time.monotonic() + DOWNLOAD_WAIT_S
+        got = _new_files(ws, since)
+        while len(got) == before and time.monotonic() < deadline:
+            time.sleep(DOWNLOAD_POLL_S)
+            got = _new_files(ws, since)
+        driver.close_tab()
+        if len(got) == before:
+            _discard(got)
+            return [], f"no download arrived for {url} in {DOWNLOAD_WAIT_S}s (is the profile's download folder " \
+                       f"{export.inbox(ws)}? `mseo identity profile`)"
+    return got, None
+
+
 def _new_files(ws, since: float) -> list[Path]:
     folder = export.inbox(ws)
     if not folder.is_dir():
         return []
+    export.wait_for_downloads(folder, since)  # several tabs: the last can still be downloading when the agent stops
     return sorted(p for p in folder.iterdir() if p.is_file() and not p.is_symlink()
                   and not p.name.endswith(export.PARTIAL_SUFFIXES) and not p.name.startswith((".", "snapshot-", "totals-"))
                   and p.stat().st_mtime >= since)
@@ -341,9 +383,21 @@ def _discard(paths) -> None:
             Path(p).unlink(missing_ok=True)
 
 
+def mark_fallback(run_dir: Path, rec: dict, fallback_reason: str | None, *, ws=None) -> dict:
+    """An ok pull that a fallback asked for gets the class fallback_used, on disk too; any other record is unchanged
+    (a failed fallback keeps its own class). Shared with `browser_pull`, whose pulls close the same way."""
+    if not fallback_reason or rec.get("status") != "ok":
+        return rec
+    rec = {**rec, "failure_class": FALLBACK_USED}
+    run_record.write(run_dir, rec, ws=ws)
+    return rec
+
+
 def pull(ws, period: dict, *, runner=None, force: bool = False, job_id: str | None = None,
-         now: dt.datetime | None = None, signed_in: bool = False, require_seal: bool = True):
-    """(exit code, record or None, one line): the sheet path of `mseo pull --source google_ads`."""
+         now: dt.datetime | None = None, signed_in: bool = False, require_seal: bool = True,
+         fallback_reason: str | None = None):
+    """(exit code, record or None, one line): the sheet path of `mseo pull --source google_ads`. `fallback_reason`
+    (api_disabled or quota) says the API pull fell back here: the record carries it and, when ok, fallback_used."""
     from mseo.capture.account import normalize
 
     sheet_id = configured(ws)
@@ -351,7 +405,7 @@ def pull(ws, period: dict, *, runner=None, force: bool = False, job_id: str | No
     started = now or dt.datetime.now(dt.timezone.utc)
     dup = export.existing(ws, SOURCE, period)
     if dup and not force:
-        return EXIT_EXISTS, None, f"{SOURCE} {period['start']}..{period['end']} already recorded ({', '.join(dup)})"
+        return export.already_recorded(SOURCE, period, dup)
     ident = ws.identity_for(SOURCE)
     run_id = run_record.new_run_id(SOURCE, now=started)
     run_dir = ws.path("data", "runs", run_id)
@@ -360,33 +414,45 @@ def pull(ws, period: dict, *, runner=None, force: bool = False, job_id: str | No
                 identity=ident["email"], identity_shared=bool(ident["allow_shared"]), period=period,
                 account_id_expected=expected, seen_via=f"sheet:{sheet_id}", started=started)
 
-    def finish(status, error, *, seen=None, files=(), usage=None, complete=None, checks=None):
-        rec = run_record.build(**base, account_id_seen=seen, status=status, error=error, files=list(files),
-                               usage=usage, complete=complete or {"value": False, "reason": status}, checks=checks,
-                               finished=now or dt.datetime.now(dt.timezone.utc))
-        run_record.write(run_dir, rec)
-        code = EXIT_OK if status in ("ok", "empty") else EXIT_FAIL
-        return code, rec, f"{status}: {SOURCE} {period['start']}..{period['end']} -> {run_dir}"
+    def finish(status, error, *, seen=None, **kw):
+        code, rec, status = export.close_run(base, run_dir, status, error, now=now, ws=ws, account_id_seen=seen,
+                                             fallback_reason=fallback_reason, **kw)
+        return code, mark_fallback(run_dir, rec, fallback_reason, ws=ws), \
+            f"{status}: {SOURCE} {period['start']}..{period['end']} -> {run_dir}"
 
     if not signed_in:
         sign = identity.sign_in_check(ws, SOURCE, period=period, runner=runner, now=now, job_id=job_id,
                                       require_seal=require_seal)
         if sign["status"] != "ok":
-            return finish(sign["status"], f"sign-in check: {sign['error']}")
+            return finish(sign["status"], f"sign-in check: {sign['error']}", stage="sign_in")
     export.inbox(ws).mkdir(parents=True, exist_ok=True)
     usage = None
 
     def phase(gids):
-        """One agent run: (result, arrived files) or a finished record on failure."""
+        """One phase: (None, arrived files) or (finished record, None). agent-browser opens each export URL Python
+        chose; only when Chrome cannot be reached that way does the LLM agent run instead."""
         nonlocal usage
         since = time.time() - 1
+        if require_seal:  # the same gate the agent path passes before it may drive Chrome
+            seal.require_pull_ready(ws)
+        try:
+            arrived, error = _download_by_driver(ws, phase_urls(sheet_id, gids), since)
+        except ab.Unavailable:
+            return agent_phase(gids, since)
+        if error:
+            return finish("error", error, usage=usage), None
+        return None, arrived
+
+    def agent_phase(gids, since):
+        """One agent run: (None, arrived files) or (finished record, None)."""
+        nonlocal usage
         res = browser_run.run_agent(ws, browser_run.prompt(PROMPT, ws, source=SOURCE, **values(ws, period, gids)),
                                     runner=runner, require_seal=require_seal)
-        usage = _add_usage(usage, res.usage)
+        usage = export.add_usage(usage, res.usage)
         arrived = _new_files(ws, since)
         if not res.ok:
             _discard(arrived)
-            return finish("auth_failed" if res.status == "auth_failed" else "error", res.error, usage=usage), None
+            return finish(res.status, res.error, usage=usage), None
         if res.reply.lower().startswith("failed"):
             _discard(arrived)
             gone = f"; discarded {len(arrived)} file(s)" if arrived else "; no download arrived"
@@ -407,30 +473,22 @@ def pull(ws, period: dict, *, runner=None, force: bool = False, job_id: str | No
         manifest = parse_manifest(arrived)
         gids = table_gids(manifest["rows"])
         manifest_file = export.ingest(ws, manifest["file"], run_dir, name=f"export-{MANIFEST}.csv")
-    except LayoutChanged as exc:
+    except Exception as exc:
         _discard(arrived)
-        return finish("layout_changed", str(exc), usage=usage)
-    except ExportError as exc:
-        _discard(arrived)
-        return finish("error", str(exc), usage=usage)
-    except Exception:
-        _discard(arrived)
-        raise
+        if not isinstance(exc, ExportError):
+            raise
+        return finish("layout_changed" if isinstance(exc, LayoutChanged) else "error", str(exc), usage=usage)
     # phase two: every table by gid
     done, arrived = phase(gids)
     if done:
         return done
     try:
         parsed = parse_all(arrived)
-    except LayoutChanged as exc:
+    except Exception as exc:
         _discard(arrived)
-        return finish("layout_changed", str(exc), usage=usage)
-    except ExportError as exc:
-        _discard(arrived)
-        return finish("error", str(exc), usage=usage)
-    except Exception:
-        _discard(arrived)
-        raise
+        if not isinstance(exc, ExportError):
+            raise
+        return finish("layout_changed" if isinstance(exc, LayoutChanged) else "error", str(exc), usage=usage)
     if normalize(manifest["customer_id"]) != normalize(customer_id(parsed)) or \
             (manifest["start"], manifest["end"]) != coverage(parsed):
         _discard(arrived)
@@ -452,19 +510,6 @@ def pull(ws, period: dict, *, runner=None, force: bool = False, job_id: str | No
     checks = script_errors(parsed)
     if any(c["status"] == "fail" for c in checks):
         complete = {"value": False, "reason": checks[0]["detail"]}
-    elif export.within_lag(period, LAG_DAYS):
-        complete = {"value": False, "reason": "within reporting lag"}
     else:
-        complete = {"value": True, "reason": None}
+        complete = export.settled(period, LAG_DAYS)
     return finish("ok", None, seen=seen, files=[*originals, *tables], usage=usage, complete=complete, checks=checks)
-
-
-def _add_usage(total: dict | None, more: dict | None) -> dict | None:
-    if not more:
-        return total
-    if not total:
-        return dict(more)
-    out = dict(total)
-    for k, v in more.items():
-        out[k] = (out.get(k) or 0) + v if isinstance(v, (int, float)) else v
-    return out

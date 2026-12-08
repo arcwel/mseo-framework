@@ -13,6 +13,7 @@ from pathlib import Path
 
 from mseo.fsutil import sha256_file, write_json_atomic
 from mseo.run import record as record_mod
+from mseo import fsutil
 
 TOLERANCES = Path(__file__).with_name("tolerances.json")
 
@@ -27,6 +28,9 @@ def within(a: float, b: float, tol: dict) -> bool:
         return diff == 0
     if tol["kind"] == "absolute":
         return diff <= tol["value"] + 1e-9
+    if tol["kind"] == "overcount":  # ours may exceed the page by a little, never fall short of it
+        over = float(a) - float(b)
+        return -1e-9 <= over <= max(tol["value"] * abs(float(b)), tol.get("min", 0)) + 1e-9
     return diff <= tol["value"] * abs(float(b)) + 1e-9
 
 
@@ -44,7 +48,7 @@ def page_totals(ws, source: str, run_id: str) -> dict | None:
     if entry is None or not path.is_file() or sha256_file(path) != entry["sha256"]:
         return None
     reader = extract.PAGE_TOTALS.get(source)
-    return reader(path.read_text(encoding="utf-8", errors="replace")) if reader else None
+    return reader(fsutil.read_regular_text(path, errors="replace")) if reader else None
 
 
 def _row(source, metric, ours, page, tol, ok, note) -> dict:
@@ -58,6 +62,8 @@ def compare(ws, week: str, *, baseline: dict | None = None) -> dict:
     tols = tolerances()
     rows = []
     for source, entry in data["sources"].items():
+        if source not in week_mod.METRICS:  # Business Profile and Open-SEO have no totals to compare
+            continue
         if entry["status"] != "ok":
             rows.append(_row(source, None, None, None, None, False, "not available"))
             continue
@@ -89,9 +95,7 @@ def compare(ws, week: str, *, baseline: dict | None = None) -> dict:
 
 
 def _next_week(week: str) -> str:
-    year, _, num = week.partition("-W")
-    y, w, _ = (dt.date.fromisocalendar(int(year), int(num), 1) + dt.timedelta(days=7)).isocalendar()
-    return f"{y}-W{w:02d}"
+    return record_mod.week_label(record_mod.week_monday(week) + dt.timedelta(days=7))
 
 
 def accepted(ws) -> list[str] | None:
@@ -100,7 +104,7 @@ def accepted(ws) -> list[str] | None:
     results = {}
     for path in folder.glob("*.shadow.json") if folder.is_dir() else []:
         try:
-            got = json.loads(path.read_text(encoding="utf-8"))
+            got = fsutil.read_regular_json(path)
         except (OSError, ValueError):
             continue
         results[got.get("week")] = got.get("status")
@@ -115,7 +119,7 @@ def cmd_compare(args, ctx) -> int:
     if args.baseline:
         src = Path(args.baseline)
         src = ws.contains(src) if src.is_absolute() else ws.path(src)  # a file inside this workspace only
-        baseline = json.loads(src.read_text(encoding="utf-8"))
+        baseline = fsutil.read_regular_json(src)
     out = compare(ws, args.week, baseline=baseline)
     lines = [f"{r['source']:<15} {r['metric'] or '-':<16} mseo={r['mseo']} page={r['page']} "
              f"{'ok' if r['ok'] else r['note']}" for r in out["rows"]]

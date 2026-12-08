@@ -83,18 +83,18 @@ LAUNCHD_ENV = {"XPC_SERVICE_NAME": "com.mseo.fx.weekly"}
 
 def test_an_interactive_run_does_not_own_its_coalition():
     # a terminal's coalition holds the terminal itself: sweeping it would kill the operator's shell
-    assert wrap.owns_coalition(ppid=4242, env=LAUNCHD_ENV, others=lambda: []) is False
+    assert wrap.owns_coalition(ppid=4242, env=LAUNCHD_ENV, others=list) is False
 
 
 def test_an_orphan_from_a_terminal_does_not_own_its_coalition():
     # `nohup mseo ... &` after the shell exits: ppid 1, but the coalition is still the terminal's
-    assert wrap.owns_coalition(ppid=1, env={}, others=lambda: []) is False
-    assert wrap.owns_coalition(ppid=1, env={"XPC_SERVICE_NAME": "com.apple.Terminal"}, others=lambda: []) is False
+    assert wrap.owns_coalition(ppid=1, env={}, others=list) is False
+    assert wrap.owns_coalition(ppid=1, env={"XPC_SERVICE_NAME": "com.apple.Terminal"}, others=list) is False
     assert wrap.owns_coalition(ppid=1, env=LAUNCHD_ENV, others=lambda: [501, 502]) is False
 
 
 def test_a_launchd_job_alone_in_its_coalition_owns_it():
-    assert wrap.owns_coalition(ppid=1, env=LAUNCHD_ENV, others=lambda: []) is True
+    assert wrap.owns_coalition(ppid=1, env=LAUNCHD_ENV, others=list) is True
 
 
 def test_sweep_rechecks_each_pid_before_signalling():

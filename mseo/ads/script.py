@@ -17,10 +17,9 @@ STEPS = [
     "Replace the editor's contents with the script printed above, name it `mseo report export`, and click Authorize; "
     "accept the Ads and Sheets permissions it asks for (they are scoped to this account and this Sheet).",
     "Click Preview once; the first sheet becomes `_manifest` (gid 0, the table of contents mseo reads first) and the "
-    "Sheet gains one tab per table plus `applied_log` and `_errors`, each starting with `# mseo.ads_sheet/1`.",
+    "Sheet gains one tab per table plus `_errors`, each starting with `# mseo.ads_sheet/1`.",
     "Save, then set Frequency to Weekly, Monday, 03:00 account time, so the tables are ready before the weekly job.",
     "Run `mseo pull --workspace {slug} --source {source} --week <W>`; the record's seen_via is `sheet:<id>`.",
-    "Leave APPLY = false until the first approved batch has been reviewed on paper .",
 ]
 
 

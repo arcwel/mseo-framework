@@ -1,10 +1,10 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
 name = "mseo"
-version = "1.1.0"
+version = "1.3.1"
 description = "Monthly search strategy service: customer-agnostic framework"
 readme = "README.md"
 license = "MIT"
@@ -22,6 +22,20 @@ mseo = "mseo.cli:main_exit"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.14"]
+
+# uv.lock pins what runs, not what builds: without this table `uv sync --locked` builds each release with whatever
+# hatchling the index serves that day (audit 2026-12-06, release.py:unlocked-build-backend). The backend and every
+# package it needs are held to one exact version here; uv records the list in uv.lock ([manifest] build-constraints),
+# so `--locked` refuses a release whose list differs from the lock. To move one: change it here and above, `uv lock`.
+[tool.uv]
+build-constraint-dependencies = [
+    "hatchling==1.33.0",
+    "packaging==26.3",
+    "pathspec==1.1.1",
+    "pluggy==1.7.0",
+    "tomlkit==0.15.3",
+    "trove-classifiers==2026.9.21.13",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["mseo"]
@@ -46,5 +60,6 @@ select = ["F", "E9", "B"]
 testpaths = ["tests"]
 markers = [
     "mac_live: needs the Mac, Claude Code and Keychain",
+    "customer_validation: runs against the validation workspace named by MSEO_VALIDATION_WORKSPACE (real customer data, Mac only)",
 ]
-addopts = "-m 'not mac_live'"
+addopts = "-m 'not mac_live and not customer_validation'"

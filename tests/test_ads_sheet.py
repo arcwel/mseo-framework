@@ -18,6 +18,8 @@ from tests.conftest import FX, FY, SYNTHETIC, edit_config
 from tests.fake_agent import ACCOUNT_PAGE, FakeRunner
 from tests.fakes import FakeKeychain
 
+pytestmark = pytest.mark.usefixtures("browser_agent")  # dormant browser agent code
+
 W = "2026-W44"
 W44 = {"start": "2026-10-26", "end": "2026-11-01", "tz": FX["timezone"]}
 NOW = dt.datetime(2026, 11, 9, 14, 0, tzinfo=dt.timezone.utc)
@@ -273,6 +275,7 @@ def test_sheet_pull_without_the_optional_tabs_is_still_ok(ws):
 def test_sheet_pull_wrong_account_saves_nothing(ws):
     code, rec, _ = browser_pull.pull(ws, "google_ads", W44, runner=two_phase("fy"), now=NOW)
     assert code == 1 and rec["status"] == "wrong_account" and rec["files"] == []
+    assert rec["failure_class"] == "identity_mismatch"
     assert rec["account_id_seen"] == FY["accounts"]["google_ads"]["id"]
     assert not any(ws.path("data", "inbox").iterdir())
 
@@ -280,6 +283,7 @@ def test_sheet_pull_wrong_account_saves_nothing(ws):
 def test_sheet_pull_from_another_sheet_is_unverified(ws):
     code, rec, _ = browser_pull.pull(ws, "google_ads", W44, runner=two_phase("fx", sheet_id=OTHER_SHEET), now=NOW)
     assert rec["status"] == "unverified_account" and rec["files"] == [] and "sheet" in rec["error"]
+    assert rec["failure_class"] == "account_unproven"
     assert not any(ws.path("data", "inbox").iterdir())
     # the manifest phase alone reaching another sheet is enough to refuse
     runner = Seq(SIGN_IN, (manifest("fx"), manifest_url(OTHER_SHEET)), (all_tabs("fx"), tab_urls()))
@@ -361,3 +365,29 @@ def test_week_assemble_reads_sheet_campaigns_and_lists_the_tables(root):
     assert ads["metrics"]["clicks"] == 79 and ads["metrics"]["conversions"] == 6.5
     assert set(ads["tables"]) == set(sheet.TABLES) and ads["tables"]["search_terms"]["rows"] == 6
     assert ads["by_campaign"]["Synthetic Repairs"]["cost"] == 182.35
+
+
+def test_new_files_waits_for_a_tab_still_downloading(ws, monkeypatch):
+    from mseo.adapters import export
+
+    inbox = export.inbox(ws)
+    inbox.mkdir(parents=True, exist_ok=True)
+    (inbox / "manifest.csv").write_text("x")
+    partial = inbox / "budgets.csv.crdownload"
+    partial.write_text("y")
+    naps = []
+    monkeypatch.setattr(export.time, "sleep", lambda s: naps.append(s) or partial.rename(inbox / "budgets.csv"))
+    assert [p.name for p in sheet._new_files(ws, 0)] == ["budgets.csv", "manifest.csv"] and len(naps) == 1
+
+
+def test_a_sheet_fallback_records_its_reason_and_fallback_used(ws):
+    code, rec, _ = browser_pull.pull(ws, "google_ads", W44, runner=two_phase("fx"), now=NOW, fallback_reason="quota")
+    assert code == 0 and rec["status"] == "ok"
+    assert rec["fallback_reason"] == "quota" and rec["failure_class"] == "fallback_used"
+    assert record.load(ws.path("data", "runs", rec["run_id"], "record.json"))["failure_class"] == "fallback_used"
+
+
+def test_a_failed_sheet_fallback_keeps_its_class_and_the_reason(ws):
+    code, rec, _ = sheet.pull(ws, W44, runner=two_phase("fy"), now=NOW, fallback_reason="api_disabled")
+    assert rec["status"] == "wrong_account" and rec["failure_class"] == "identity_mismatch"
+    assert rec["fallback_reason"] == "api_disabled"

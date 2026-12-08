@@ -1,0 +1,40 @@
+{
+  "results": [
+    {}
+  ],
+  "partialFailureError": {
+    "code": 3,
+    "message": "Multiple errors in 'details'. First error: The keyword text is too long., at operations[INDEX].create.keyword.text",
+    "details": [
+      {
+        "@type": "type.googleapis.com/google.ads.googleads.v26.errors.GoogleAdsFailure",
+        "errors": [
+          {
+            "errorCode": {
+              "criterionError": "KEYWORD_TEXT_TOO_LONG"
+            },
+            "message": "The keyword text is too long.",
+            "location": {
+              "fieldPathElements": [
+                {
+                  "fieldName": "operations",
+                  "index": "INDEX"
+                },
+                {
+                  "fieldName": "create"
+                },
+                {
+                  "fieldName": "keyword"
+                },
+                {
+                  "fieldName": "text"
+                }
+              ]
+            }
+          }
+        ],
+        "requestId": "recorded-request-1"
+      }
+    ]
+  }
+}

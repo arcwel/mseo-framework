@@ -7,6 +7,8 @@ defaults and returns a frozen Workspace whose `path()` refuses to leave the work
 from __future__ import annotations
 
 import copy
+import dataclasses
+import datetime as dt
 import json
 import os
 import re
@@ -19,6 +21,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from jsonschema import Draft202012Validator, FormatChecker
 
+from mseo.fsutil import read_regular
+from mseo.sources import COMPANIONS
+
 SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 SCHEMA_VERSION_RE = re.compile(r"^customer/(\d+)$")
 RETIRED = {1: "customer/1 is no longer read: move to customer/2, which adds identity (email, kind, chrome_profile), "
@@ -27,6 +32,27 @@ RETIRED = {1: "customer/1 is no longer read: move to customer/2, which adds iden
 SCHEMA_DIR = Path(__file__).resolve().parent / "schema"
 DEFAULT_ROOT = "~/Projects/mseo-workspaces"
 CONFIG_FILE = "customer.json"
+TEST_FOLDER = "_test"  # data/<d>/_test/<day>/: where a test run's records, outcomes, weeks and reports go (section 8)
+NOT_MAPPED = ("inbox",)  # Chrome downloads into data/inbox, so a test run uses the real one
+
+
+def _refuse_links(root: Path, parts: tuple) -> None:
+    """Refuse a path that passes through a symbolic link below the workspace root. A link planted by an agent would
+    otherwise send an operator-side write (resolved before the writer sees it) onto a sealed file such as
+    customer.json, and a test path such as data/inbox/../runs could reach production records."""
+    rel = Path(*parts) if parts else Path()
+    if rel.is_absolute():
+        try:
+            rel = rel.relative_to(root)
+        except ValueError:
+            return  # outside the root: the containment check refuses it
+    here = root
+    for part in rel.parts:
+        if part in ("..", "."):
+            raise OutsideWorkspace(f"path {Path(*parts)} has a '{part}' component")
+        here = here / part
+        if here.is_symlink():
+            raise OutsideWorkspace(f"path {Path(*parts)} goes through the symbolic link {here}")
 
 
 class WorkspaceError(Exception):
@@ -50,7 +76,7 @@ def workspaces_root() -> Path:
 
 
 def _check_slug(slug: str) -> None:
-    if not isinstance(slug, str) or not SLUG_RE.match(slug):
+    if not isinstance(slug, str) or not SLUG_RE.fullmatch(slug):
         raise ConfigInvalid(f"bad workspace slug {slug!r}: must match {SLUG_RE.pattern}")
 
 
@@ -128,31 +154,40 @@ def _fill_defaults(value: Any, schema: dict, root: dict) -> Any:
     return value
 
 
-def identifying_paths(schema: dict) -> list[str]:
-    """Dotted paths of every field marked x-identifying, e.g. 'locations[].address', 'accounts.*.id'."""
+def marked_paths(schema: dict, mark: str, *, stop_at_mark: bool) -> list[str]:
+    """Dotted paths of every field carrying `mark`, e.g. 'locations[].address', 'accounts.*.id'. With `stop_at_mark`
+    a marked object is one path and its children are not walked (x-sealed seals it whole)."""
     out: list[str] = []
 
     def walk(node: dict, path: str) -> None:
         node = _resolve(node, schema)
-        if node.get("x-identifying"):
+        if node.get(mark):
+            if stop_at_mark:
+                out.append(path)
+                return
             out.append(path + ("[]" if node.get("type") == "array" else ""))
         for name, sub in node.get("properties", {}).items():
             walk(sub, f"{path}.{name}" if path else name)
         if isinstance(node.get("additionalProperties"), dict):
             walk(node["additionalProperties"], f"{path}.*")
-        if isinstance(node.get("items"), dict) and not node.get("x-identifying"):
+        if isinstance(node.get("items"), dict) and not node.get(mark):
             walk(node["items"], f"{path}[]")
 
     walk(schema, "")
     return out
 
 
-def identifying_values(config: dict, schema: dict) -> list[tuple[str, str]]:
-    """[(path, value)] for every x-identifying string in `config`."""
-    out: list[tuple[str, str]] = []
+def marked_values(config: dict, schema: dict, mark: str, *, strings_only: bool) -> list[tuple[str, Any]]:
+    """[(concrete path, value)] for every field of `config` carrying `mark`. `*` expands to each key present (keys
+    starting with _ are comments); a field absent from `config` is left out. With `strings_only` only string values
+    are kept and a list is taken item by item (x-identifying); otherwise the value is taken whole, of any type."""
+    out: list[tuple[str, Any]] = []
 
     def take(value: Any, parts: list[str], where: str) -> None:
         if not parts:
+            if not strings_only:
+                out.append((where, value))
+                return
             for v in value if isinstance(value, list) else [value]:
                 if isinstance(v, str):
                     out.append((where, v))
@@ -170,9 +205,19 @@ def identifying_values(config: dict, schema: dict) -> list[tuple[str, str]]:
         elif isinstance(value, dict) and head in value:
             take(value[head], rest, f"{where}.{head}".lstrip("."))
 
-    for path in identifying_paths(schema):
+    for path in marked_paths(schema, mark, stop_at_mark=not strings_only):
         take(config, path.split("."), "")
     return out
+
+
+def identifying_paths(schema: dict) -> list[str]:
+    """Dotted paths of every field marked x-identifying (the customer-string lint)."""
+    return marked_paths(schema, "x-identifying", stop_at_mark=False)
+
+
+def identifying_values(config: dict, schema: dict) -> list[tuple[str, str]]:
+    """[(path, value)] for every x-identifying string in `config`."""
+    return marked_values(config, schema, "x-identifying", strings_only=True)
 
 
 def _freeze(value: Any) -> Any:
@@ -274,17 +319,44 @@ class Workspace:
     root: Path
     config: MappingProxyType
     keychain: Any = field(default=None, repr=False, compare=False)
+    test_day: str | None = None
 
-    def path(self, *parts: str | os.PathLike) -> Path:
-        """Join under the workspace root and resolve; raise OutsideWorkspace if the real path escapes it."""
+    def with_test(self, day: str) -> "Workspace":
+        """The test-mode view of this workspace for `day` (YYYY-MM-DD): data/<d>/... goes under data/<d>/_test/<day>/."""
+        try:
+            canonical = dt.date.fromisoformat(day).isoformat()
+        except (TypeError, ValueError):
+            canonical = None
+        if canonical != day:
+            raise ValueError(f"test day must be a date like 2026-11-13, got {day!r}")
+        return dataclasses.replace(self, test_day=day)
+
+    def _mapped(self, parts: tuple) -> tuple:
+        """data/<d>/rest as data/<d>/_test/<day>/rest in test mode, judged on the normalized parts. A path already
+        under this view's data/<d>/_test/<day>/ is returned as is, so a mapped path can be passed back in."""
+        norm = Path(*parts).parts if parts else ()
+        if self.test_day is None or len(norm) < 2 or norm[0] != "data" or norm[1] in NOT_MAPPED:
+            return parts
+        if norm[2:4] == (TEST_FOLDER, self.test_day):
+            return norm
+        return (*norm[:2], TEST_FOLDER, self.test_day, *norm[2:])
+
+    def _checked(self, parts: tuple) -> Path:
+        _refuse_links(self.root, parts)
         target = self.root.joinpath(*parts).resolve()
         if target != self.root and self.root not in target.parents:
             raise OutsideWorkspace(f"path {Path(*parts)} resolves to {target}, outside workspace {self.slug}")
         return target
 
+    def path(self, *parts: str | os.PathLike) -> Path:
+        """Join under the workspace root and resolve; raise OutsideWorkspace if the real path escapes it. In test mode
+        data/<d>/... is mapped under the test day first (section 8)."""
+        return self._checked(self._mapped(parts))
+
     def file(self, key: str) -> Path:
-        """A configured workspace file (files.<key>) as a checked path."""
-        return self.path(self.config["files"][key])
+        """A configured workspace file (files.<key>) as a checked path. Never mapped: a test run reads and writes
+        the shared customer files as production does."""
+        return self._checked((self.config["files"][key],))
 
     def contains(self, path: str | os.PathLike) -> Path:
         """`path` (absolute, or relative to cwd) as a real path inside this workspace, or OutsideWorkspace."""
@@ -293,11 +365,17 @@ class Workspace:
             raise OutsideWorkspace(f"{path} is outside workspace {self.slug}")
         return real
 
-    def account(self, source: str) -> str:
-        acct = self.config["accounts"].get(source)
+    def _account_entry(self, source: str):
+        """The accounts entry `source` reads: a companion's is its parent's (sources.COMPANIONS)."""
+        owner = COMPANIONS.get(source, source)
+        acct = self.config["accounts"].get(owner)
         if not acct:
-            raise ConfigInvalid(f"workspace {self.slug} has no account for {source!r}")
-        return acct["id"]
+            via = f" (the parent of {source!r})" if owner != source else ""
+            raise ConfigInvalid(f"workspace {self.slug} has no account for {owner!r}{via}")
+        return acct
+
+    def account(self, source: str) -> str:
+        return self._account_entry(source)["id"]
 
     def secret(self, source: str) -> dict:
         """The parsed JSON payload of Keychain item mseo.<slug>.<source>."""
@@ -307,9 +385,7 @@ class Workspace:
 
     def identity_for(self, source: str) -> dict:
         """The identity a pull of `source` runs as: the account's temporary override, else the workspace identity."""
-        acct = self.config["accounts"].get(source)
-        if not acct:
-            raise ConfigInvalid(f"workspace {self.slug} has no account for {source!r}")
+        acct = self._account_entry(source)
         over = acct.get("identity_override")
         if over:
             return {"email": over["email"], "chrome_profile": over["chrome_profile"], "allow_shared": True,
@@ -330,7 +406,8 @@ def open(slug: str, *, cwd: Path | None = None, keychain=None) -> Workspace:  # 
     cwd_guard(slug, cwd, root)
     folder = workspace_dir(slug, root)
     try:
-        raw = json.loads((folder / CONFIG_FILE).read_text(encoding="utf-8"))
+        # agent-writable: a FIFO, a device or a link at customer.json is refused at once (pentest 2026-11-26 F2)
+        raw = json.loads(read_regular(folder / CONFIG_FILE).decode("utf-8"))
     except (OSError, ValueError) as exc:
         raise ConfigInvalid(f"{folder / CONFIG_FILE} could not be read ({exc})") from exc
     config = validate(raw, slug)

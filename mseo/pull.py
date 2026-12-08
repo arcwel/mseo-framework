@@ -16,7 +16,6 @@ from mseo.adapters import export, ga4, search_console
 from mseo.exits import EXIT_COULD_NOT_RUN, EXIT_FAIL, EXIT_OK
 from mseo.run import record as run_record
 
-EXIT_EXISTS = 2
 EXPORT_ADAPTERS = {"search_console": search_console, "ga4": ga4}
 MANUAL_NOTE = "manual export: no page snapshot shows the account, so it was not checked"
 
@@ -39,7 +38,7 @@ def pull_file(ws, source: str, src, period: dict, *, force: bool = False, job_id
     now = now or dt.datetime.now(dt.timezone.utc)
     dup = export.existing(ws, source, period)
     if dup and not force:
-        return EXIT_EXISTS, None, f"{source} {period['start']}..{period['end']} already recorded ({', '.join(dup)})"
+        return export.already_recorded(source, period, dup)
     real = ws.contains(src)
     run_id = run_record.new_run_id(source, now=now)
     run_dir = ws.path("data", "runs", run_id)
@@ -67,7 +66,7 @@ def pull_file(ws, source: str, src, period: dict, *, force: bool = False, job_id
         complete = {"value": False, "reason": status}
     rec = run_record.build(**base, status=status, error=error, files=files, complete=complete,
                            finished=dt.datetime.now(dt.timezone.utc))
-    run_record.write(run_dir, rec)
+    run_record.write(run_dir, rec, ws=ws)
     code = EXIT_OK if status == "unverified_account" else EXIT_FAIL
     return code, rec, f"{status}: {source} {period['start']}..{period['end']} -> {run_dir}"
 
@@ -76,29 +75,51 @@ def _cmd_agent_pull(args, ctx, ws) -> int:
     from mseo import seal
     from mseo.adapters import browser_pull
 
-    from mseo.adapters import business_profile, open_seo
+    from mseo.adapters import ai_visibility, api_pull, business_profile, open_seo
 
-    if args.source not in browser_pull.SOURCES and args.source not in (open_seo.SOURCE, business_profile.SOURCE):
+    if args.source not in browser_pull.SOURCES and args.source not in (open_seo.SOURCE, business_profile.SOURCE,
+                                                                        ai_visibility.SOURCE):
         ctx.emit({"status": "error", "messages": [f"error: {args.source} has no adapter yet"]})
+        return EXIT_COULD_NOT_RUN
+    from mseo import sources
+
+    if args.source in sources.browser_sources(ws):  # an edited or unsealed customer.json: no browser pull, ever
+        why = (f"{args.source} is set to pull through the browser, but sealed workspaces are API-only: set "
+               f"accounts.{args.source}.adapter to api (and remove api: false), then re-seal")
+        ctx.emit({"status": "error", "error": why, "messages": [f"error: {why}"]})
         return EXIT_COULD_NOT_RUN
     try:
         period = export.resolve_period(ws, week=args.week, start=args.start, end=args.end)
+        fell_back = reason = None
+        if api_pull.uses_api(ws, args.source):  # API first; the browser only when the API cannot answer
+            seal.require_pull_ready(ws)  # the account ids it pulls are sealed: an edited one is refused, as in a job
+            code, rec, line = api_pull.pull(ws, args.source, period, force=args.force)
+            if rec is None or not api_pull.falls_back(args.source, rec):  # only a declared fallback (design §5)
+                ctx.emit({**(rec or {"status": "exists"}), "messages": [line]})
+                return code
+            reason = rec["fallback_reason"]
+            fell_back = f"{line}; the API could not answer ({reason}), so the browser pulls it"
         if args.source == open_seo.SOURCE:
             code, rec, line = open_seo.pull(ws, period, force=args.force)
+        elif args.source == ai_visibility.SOURCE:
+            code, rec, line = ai_visibility.pull(ws, period, force=args.force)
         elif args.source == business_profile.SOURCE:
-            code, rec, line = business_profile.pull(ws, period, force=args.force)
+            code, rec, line = business_profile.pull(ws, period, force=args.force, fallback_reason=reason)
         else:
-            code, rec, line = browser_pull.pull(ws, args.source, period, force=args.force)
+            code, rec, line = browser_pull.pull(ws, args.source, period, force=args.force, fallback_reason=reason)
     except (export.ExportError, ValueError, seal.StaleSeal) as exc:
         ctx.emit({"status": "error", "messages": [f"error: {exc}"]})
         return EXIT_COULD_NOT_RUN
-    ctx.emit({**(rec or {"status": "exists"}), "messages": [line]})
+    extra = {"api_fallback": fell_back} if fell_back else {}
+    ctx.emit({**(rec or {"status": "exists"}), **extra, "messages": [m for m in (fell_back, line) if m]})
     return code
 
 
 def cmd_pull(args, ctx) -> int:
     ws = ctx.open(args.workspace)
-    if args.source not in ws.enabled_sources():
+    from mseo import week as week_mod
+
+    if args.source not in week_mod.week_sources(ws):
         ctx.emit({"status": "error", "messages": [f"error: {ws.slug} has no enabled account for {args.source!r}"]})
         return EXIT_COULD_NOT_RUN
     if not args.file:

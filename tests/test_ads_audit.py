@@ -132,3 +132,57 @@ def test_cli_writes_json_and_markdown_and_exits_1_on_a_fail(fx, capsys):
 
 def test_audit_without_tables_is_could_not_run(fx, capsys):
     assert cli.main(["ads", "audit", "--workspace", "fx", "--week", W], keychain=FakeKeychain()) == EXIT_COULD_NOT_RUN
+
+
+SMART_ACTION = {"name": "Calls from Smart Campaign Ads", "type": "SMART_CAMPAIGN_TRACKED_CALLS",
+                "category": "PHONE_CALL_LEAD", "status": "ENABLED", "primary": "true", "counting_type": "ONE_PER_CLICK",
+                "origin": "CALL_FROM_ADS", "in_conversions": "true"}
+
+
+def _no_campaign_rows(ws, *, smart: bool) -> dict:
+    from mseo.ads import tables
+    seed_tables(ws, "fy")
+    data = tables.load_week(ws, W)
+    data["tables"]["campaigns"] = []
+    if smart:
+        data["tables"]["conversion_actions"].append(SMART_ACTION)
+    return data
+
+
+def test_no_campaign_rows_on_a_smart_account_leaves_call_asset_and_budget_pacing_unchecked(fy):
+    """The script's campaign report does not cover Smart campaigns: no rows means unknown, not zero calls."""
+    result = audit.checks(fy, _no_campaign_rows(fy, smart=True))
+    assert [c["name"] for c in result] == list(audit.CHECKS)
+    checks = {c["name"]: c for c in result}
+    for name in ("call_asset", "budget_pacing"):
+        assert checks[name]["status"] == "unchecked", checks[name]
+        assert "Smart campaign" in checks[name]["detail"]
+
+
+def test_no_campaign_rows_without_smart_actions_still_fails_call_asset(fy):
+    checks = {c["name"]: c for c in audit.checks(fy, _no_campaign_rows(fy, smart=False))}
+    assert checks["call_asset"]["status"] == "fail"
+
+
+def _tables(**over):
+    row = {"campaign": "On", "ad_group": "G"}
+    rows = [row, {"campaign": "Paused", "ad_group": "G"}, {"campaign": "Removed", "ad_group": "G"},
+            {"campaign": "On", "ad_group": "Paused group"}]
+    return {"campaigns": [{"campaign": "On", "status": "ENABLED"}, {"campaign": "Paused", "status": "PAUSED"}],
+            "ad_groups": [{"campaign": "On", "ad_group": "G", "status": "ENABLED"},
+                          {"campaign": "On", "ad_group": "Paused group", "status": "PAUSED"}],
+            "assets": rows, "keywords": rows, "search_terms": rows, "conversion_actions": [{"name": "Call"}],
+            "locations": [{"campaign": "On"}, {"campaign": "Paused"}], "ad_schedule": [{"campaign": "Removed"}], **over}
+
+
+def test_only_active_campaigns_and_ad_groups_are_judged():
+    t = audit.active_only(_tables())
+    for name in ("assets", "keywords", "search_terms"):
+        assert t[name] == [{"campaign": "On", "ad_group": "G"}]
+    assert t["locations"] == [{"campaign": "On"}] and t["ad_schedule"] == []
+    assert len(t["campaigns"]) == 2 and t["conversion_actions"] == [{"name": "Call"}]
+
+
+def test_with_no_campaign_rows_nothing_is_known_to_be_inactive():
+    t = _tables(campaigns=[])
+    assert audit.active_only(t) == t

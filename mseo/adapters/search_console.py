@@ -12,6 +12,7 @@ import io
 import zipfile
 from pathlib import Path
 
+from mseo import fsutil
 from mseo.adapters.export import ExportError, LayoutChanged, number, write_table
 
 SOURCE = "search_console"
@@ -42,7 +43,9 @@ def _read(z: zipfile.ZipFile, member: str, key_col: str, key: str, *, partial: b
 
 def parse_zip(path: Path, *, partial: bool = False) -> dict:
     try:
-        z = zipfile.ZipFile(path)
+        z = zipfile.ZipFile(io.BytesIO(fsutil.read_regular(path)))  # a FIFO planted in the inbox is refused, never waited on
+    except OSError as exc:
+        raise ExportError(f"{path.name} could not be read ({exc})") from None
     except zipfile.BadZipFile as exc:
         raise ExportError(f"{path.name} is not a Search Console export zip ({exc})") from None
     with z:

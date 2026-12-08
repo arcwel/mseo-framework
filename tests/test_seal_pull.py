@@ -5,6 +5,7 @@ import json
 import pytest
 
 from mseo import live_test, seal
+from tests.conftest import browser_only, edit_config
 
 RECORD_DIRS = ("data/runs", "data/outcomes", "data/weeks")
 
@@ -17,7 +18,7 @@ def chrome_state(tmp_path):
 
 
 def _settings(root):
-    return seal.generate_settings("fx", ["fy"], root)
+    return seal.generate_settings("fx", root)
 
 
 # ------------------------------------------------------------------ record folders
@@ -89,22 +90,24 @@ def test_pull_flags_load_only_the_pull_file(root, chrome_state):
 # ------------------------------------------------------------------ the seal writes and checks both files
 
 def _seal(root, chrome_state, **kw):
+    """A browser workspace (dormant code): an API-only seal writes no pull file and runs no pull test."""
     from mseo import workspace
     from tests.fakes import FakeKeychain
 
+    edit_config(root, "fx", browser_only)
     ws = workspace.open("fx", keychain=FakeKeychain())
     return ws, seal.seal(ws, live_test=lambda *_: {"status": "pass", "rows": []}, sync=None,
                          chrome_state=chrome_state, **kw)
 
 
-def test_seal_writes_the_pull_file_and_records_its_hash(root, chrome_state):
+def test_seal_writes_the_pull_file_and_records_its_hash(dormant_browser, root, chrome_state):
     ws, res = _seal(root, chrome_state)
     path = ws.path(".claude", "pull-settings.json")
     assert json.loads(path.read_text())["permissions"]["allow"][:len(seal.CHROME_ALLOW)] == list(seal.CHROME_ALLOW)
     assert res.record["pull_settings_sha256"] == seal.sha256_file(path)
 
 
-def test_hand_edited_pull_file_is_stale(root, chrome_state):
+def test_hand_edited_pull_file_is_stale(dormant_browser, root, chrome_state):
     ws, _ = _seal(root, chrome_state)
     path = ws.path(".claude", "pull-settings.json")
     data = json.loads(path.read_text())
@@ -113,7 +116,7 @@ def test_hand_edited_pull_file_is_stale(root, chrome_state):
     assert any("pull-settings.json" in p for p in seal.check_seal(ws))
 
 
-def test_pull_live_test_failure_fails_the_seal(root, chrome_state):
+def test_pull_live_test_failure_fails_the_seal(dormant_browser, root, chrome_state):
     from mseo.exits import EXIT_COULD_NOT_RUN
 
     _, res = _seal(root, chrome_state, pull_test=lambda *_: {"status": "fail", "rows": [{"row": 8, "ok": False}]})
@@ -121,7 +124,7 @@ def test_pull_live_test_failure_fails_the_seal(root, chrome_state):
     assert res.record["pull_test"]["status"] == "fail"
 
 
-def test_pull_live_test_skipped_by_default(root, chrome_state):
+def test_pull_live_test_skipped_by_default(dormant_browser, root, chrome_state):
     _, res = _seal(root, chrome_state)
     assert res.record["pull_test"]["status"] == "skipped"
 
@@ -168,13 +171,14 @@ def test_pull_rows_flag_a_denied_chrome_tool_that_loaded():
     assert {r["row"]: r for r in out["rows"]}[10]["ok"] is True
 
 
-def test_cli_runs_the_pull_test_only_when_asked(root, monkeypatch):
+def test_cli_runs_the_pull_test_only_when_asked(dormant_browser, root, monkeypatch):
     from mseo import cli
     from tests.fakes import FakeKeychain
 
     calls = []
     monkeypatch.setattr(live_test, "run_pull", lambda ws, sibs: calls.append(ws.slug) or {"status": "pass", "rows": []})
     monkeypatch.setitem(seal.seal.__kwdefaults__, "sync", None)
+    edit_config(root, "fx", browser_only)
     base = ["workspace", "seal", "--workspace", "fx", "--skip-live-test", "--json"]
     cli.main(base, keychain=FakeKeychain())
     assert calls == []

@@ -1,0 +1,3 @@
+{
+  "note": "Business Information API v1 locations.get and Business Profile Performance API v1 fetchMultiDailyMetricsTimeSeries REST response shapes (field names per Google's API reference), synthetic data for the week 2026-10-26..2026-11-01. PROPERTY_ID, SITE_URL and LOCATION_ID are placeholders the tests fill in from the fixture workspace; errors are google.rpc.Status bodies (code, message, status, details with ErrorInfo)."
+}

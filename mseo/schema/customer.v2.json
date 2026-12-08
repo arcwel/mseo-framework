@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://mseo.invalid/schema/customer.v2.json",
   "title": "customer.json v2",
-  "description": "One customer's workspace config. Keys starting with _ are comments. Fields marked x-identifying are searched for in the framework by the customer-string lint.",
+  "description": "One customer's workspace config. Keys starting with _ are comments. Fields marked x-identifying are searched for in the framework by the customer-string lint. Fields marked x-sealed are the security fields: the pull seal hashes their values, so an edit to one needs mseo workspace seal --approve.",
   "type": "object",
   "additionalProperties": false,
   "patternProperties": {
@@ -53,7 +53,8 @@
         },
         "site": {
           "$ref": "#/$defs/https_url",
-          "x-identifying": true
+          "x-identifying": true,
+          "x-sealed": true
         },
         "brand_terms": {
           "type": "array",
@@ -163,7 +164,8 @@
       "properties": {
         "email": {
           "$ref": "#/$defs/email",
-          "x-identifying": true
+          "x-identifying": true,
+          "x-sealed": true
         },
         "kind": {
           "enum": [
@@ -173,14 +175,17 @@
           ]
         },
         "chrome_profile": {
-          "$ref": "#/$defs/text"
+          "$ref": "#/$defs/text",
+          "x-sealed": true
         },
         "allow_shared": {
           "type": "boolean",
-          "default": false
+          "default": false,
+          "x-sealed": true
         },
         "chrome_device": {
-          "$ref": "#/$defs/chrome_device"
+          "$ref": "#/$defs/chrome_device",
+          "x-sealed": true
         }
       }
     },
@@ -220,6 +225,43 @@
               "type": "string",
               "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
               "default": "06:00"
+            }
+          }
+        },
+        "monthly": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^_": {}
+          },
+          "default": {},
+          "properties": {
+            "days": {
+              "type": "object",
+              "additionalProperties": false,
+              "patternProperties": {
+                "^_": {}
+              },
+              "default": {},
+              "properties": {
+                "first": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 28,
+                  "default": 2
+                },
+                "last": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 28,
+                  "default": 15
+                }
+              }
+            },
+            "time": {
+              "type": "string",
+              "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+              "default": "07:00"
             }
           }
         }
@@ -414,7 +456,8 @@
         },
         "site": {
           "$ref": "#/$defs/https_url",
-          "x-identifying": true
+          "x-identifying": true,
+          "x-sealed": true
         },
         "allow_other_site": {
           "type": "boolean",
@@ -480,7 +523,8 @@
         },
         "facts": {
           "$ref": "#/$defs/relpath",
-          "default": "facts.json"
+          "default": "facts.json",
+          "x-sealed": true
         },
         "content_log": {
           "$ref": "#/$defs/relpath",
@@ -560,7 +604,59 @@
                 "$ref": "#/$defs/text"
               },
               "default": [],
-              "description": "Conversion action names that must be primary."
+              "description": "Conversion action names that must be primary. Named GA4 imports and named actions sharing a category are deliberate and do not fail."
+            },
+            "secondary_actions": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/text"
+              },
+              "default": [],
+              "description": "Conversion action names that must not be primary (they overlap a primary action)."
+            },
+            "removed_actions": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/text"
+              },
+              "default": [],
+              "description": "Conversion action names that must not be enabled."
+            },
+            "ga4_rules": {
+              "type": "object",
+              "default": {},
+              "description": "GA4 event-create rules behind the imported key events: event name -> conditions a rule must contain (value is matched as a substring of the rule's value).",
+              "additionalProperties": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["field", "value"],
+                  "properties": {
+                    "field": {"$ref": "#/$defs/text"},
+                    "value": {"$ref": "#/$defs/text"}
+                  }
+                }
+              }
+            },
+            "ga4_key_events": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/text"
+              },
+              "default": [],
+              "description": "GA4 key events that must have fired in the last 28 days."
+            },
+            "site_markers": {
+              "type": "object",
+              "default": {},
+              "description": "Site path -> strings the page must contain (Google tag ids, the form's id attribute).",
+              "additionalProperties": {
+                "type": "array",
+                "minItems": 1,
+                "items": {"$ref": "#/$defs/text"}
+              }
             }
           }
         }
@@ -591,6 +687,31 @@
           },
           "default": [],
           "description": "Site paths to audit beyond / and the newest articles, e.g. contact/, services/."
+        }
+      }
+    },
+    "delivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^_": {}
+      },
+      "required": [
+        "recipients"
+      ],
+      "description": "Where the approved monthly report goes (docs/designs/report-delivery.md).",
+      "properties": {
+        "recipients": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/email"
+          },
+          "description": "Who receives the approved monthly report. Sealed: an edit needs mseo workspace seal --approve. Compared lowercased and sorted.",
+          "x-identifying": true,
+          "x-sealed": true
         }
       }
     },
@@ -678,7 +799,8 @@
       "properties": {
         "id": {
           "$ref": "#/$defs/text",
-          "x-identifying": true
+          "x-identifying": true,
+          "x-sealed": true
         },
         "adapter": {
           "enum": [
@@ -686,18 +808,27 @@
             "export",
             "api"
           ],
-          "default": "browser"
+          "default": "browser",
+          "x-sealed": true
+        },
+        "api": {
+          "type": "boolean",
+          "default": true,
+          "description": "false keeps a Google source on its browser adapter even when its API credential is stored",
+          "x-sealed": true
         },
         "check": {
           "enum": [
             "auto",
             "manual"
           ],
-          "default": "auto"
+          "default": "auto",
+          "x-sealed": true
         },
         "enabled": {
           "type": "boolean",
-          "default": true
+          "default": true,
+          "x-sealed": true
         },
         "identity_override": {
           "type": "object",
@@ -732,12 +863,14 @@
             "chrome_device": {
               "$ref": "#/$defs/chrome_device"
             }
-          }
+          },
+          "x-sealed": true
         },
         "scripts_sheet_id": {
           "type": "string",
           "pattern": "^[A-Za-z0-9_-]{20,}$",
-          "description": "Google Ads only: the Sheet the account's mseo report script writes. Exports are attested by this ID."
+          "description": "Google Ads only: the Sheet the account's mseo report script writes. Exports are attested by this ID.",
+          "x-sealed": true
         },
         "tables": {
           "type": "array",
@@ -751,7 +884,7 @@
     },
     "email": {
       "type": "string",
-      "pattern": "^[^@\\s<>]+@[^@\\s<>]+\\.[A-Za-z]{2,}$"
+      "pattern": "^(?![^@]*=\\?)[A-Za-z0-9.!#$&'*+/=?^_{|}~-]+@([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\\.)+[A-Za-z]{2,}$(?![\\s\\S])"
     },
     "chrome_device": {
       "type": "string",

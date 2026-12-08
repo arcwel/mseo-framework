@@ -1,0 +1,15 @@
+{
+  "results": [
+    {
+      "customer": {
+        "resourceName": "customers/1234567890",
+        "conversionTrackingSetting": {
+          "effectiveEnablementSetting": "ON",
+          "enablementSetting": "ON",
+          "acceptedCustomerDataTerms": true,
+          "conversionTrackingStatus": "CONVERSION_TRACKING_MANAGED_BY_SELF"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "error": {
+    "code": 400,
+    "message": "Request contains an invalid argument.",
+    "status": "INVALID_ARGUMENT",
+    "details": [
+      {
+        "@type": "type.googleapis.com/google.ads.googleads.v26.errors.GoogleAdsFailure",
+        "errors": [
+          {
+            "errorCode": {
+              "authorizationError": "ACTION_NOT_PERMITTED"
+            },
+            "message": "The user does not have permission to perform this action on the resource or call this method."
+          }
+        ],
+        "requestId": "recorded-request-2"
+      }
+    ]
+  }
+}

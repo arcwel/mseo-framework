@@ -1,5 +1,5 @@
 """The content modules under `mseo content`: md, links, claims, lint, wording, dupes, log (ported from the content
-parts of the legacy test_jj_tools.py and test_jj_claims.py). Customer values come from FX/FY, never literals."""
+parts of the legacy per-customer tool and claim tests). Customer values come from FX/FY, never literals."""
 
 from __future__ import annotations
 

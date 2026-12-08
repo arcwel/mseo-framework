@@ -1,8 +1,10 @@
 """`mseo ads ...` and `mseo actions ...`: the Ads Scripts data layer, the tracking gate, the audit and the numbered
-action batches. Every command reads the week's sheet tables from the run records; none talks to
-Google."""
+action batches. The ads commands and `actions propose` read the week's Ads tables from the run records and talk to
+nobody; `actions apply` changes the account through the Google Ads API, only for approved items (design §7)."""
 
 from __future__ import annotations
+
+import sys
 
 from mseo.ads import audit as audit_mod
 from mseo.ads import batch as batch_mod
@@ -10,7 +12,7 @@ from mseo.ads import script as script_mod
 from mseo.ads import tracking as tracking_mod
 from mseo.ads.tables import NoTables
 from mseo.cli import CouldNotRun
-from mseo.exits import EXIT_EXISTS, EXIT_FAIL, EXIT_OK
+from mseo.exits import EXIT_FAIL, EXIT_OK
 
 
 def cmd_script_install(args, ctx) -> int:
@@ -44,6 +46,13 @@ def cmd_audit(args, ctx) -> int:
     return EXIT_FAIL if out["status"] == "fail" else EXIT_OK
 
 
+def _commands(slug: str, batch_id: str) -> list[str]:
+    where = f"--workspace {slug} --batch {batch_id}"
+    return [f"approve with: mseo actions approve {where} (--items N,M | --all) --by NAME",
+            f"reject with:  mseo actions reject {where} --items N --reason TEXT --by NAME",
+            f"then apply:   mseo actions apply {where} [--dry-run]"]
+
+
 def cmd_propose(args, ctx) -> int:
     ws = ctx.open(args.workspace)
     try:
@@ -53,48 +62,91 @@ def cmd_propose(args, ctx) -> int:
     head = f"batch {batch['batch_id']}: {len(batch['items'])} item(s) for {args.week} -> data/batches/{batch['batch_id']}.json"
     if batch.get("tracking_overridden"):
         head += " (tracking gate FAILED; overridden with --ignore-tracking)"
-    ctx.emit({**batch, "messages": [head, *batch_mod.item_lines(batch),
-                                    f"approve with: mseo actions approve --workspace {ws.slug} --batch {batch['batch_id']} "
-                                    "--items N,M --by NAME"]})
+    elif batch.get("tracking_repair"):
+        head += (f" (tracking gate FAILED: {', '.join(batch.get('tracking_failed') or [])}; conversion setting "
+                 "repairs only: approve and apply them, then propose again for the other changes)")
+    expired = batch.get("expired") or []
+    tail = [f"{len(expired)} item(s) still proposed in older batches are now expired"] if expired else []
+    lines = batch_mod.item_lines(batch, customer=batch_mod.customer_of(ws))
+    ctx.emit({**batch, "messages": [head, *lines, *tail, *batch.get("warnings", []), *_commands(ws.slug, batch["batch_id"])]})
+    return EXIT_OK
+
+
+def _todo_lines(ws) -> list[str]:
+    """Bring the operator's to-do list up to date after a decision (off without todo.toml): nothing to say, or a note."""
+    from mseo import week_report
+
+    error = week_report.sync_todos(ws)
+    return [f"note: the to-do list was not updated ({error})"] if error else []
+
+
+YES = ("y", "yes")
+
+
+def _ask(ctx, verb: str):
+    """confirm() for decide (approve and reject alike): print what is about to be recorded on stderr (stdout may be
+    --json): the operations apply will send, the batch's text only as labels; then read the person's answer from the
+    terminal. Only y or yes records the decision; Enter alone, EOF or anything else is no."""
+
+    def confirm(lines: list[str]) -> bool:
+        print(f"about to {verb} {batch_mod.preview_count(lines)} item(s):", file=sys.stderr)
+        for line in lines:
+            print(line, file=sys.stderr)
+        print(f"{verb} these item(s)? [y/N] ", end="", file=sys.stderr, flush=True)
+        answer = ctx.stdin.readline() or ""
+        return answer.strip().lower() in YES
+
+    return confirm
+
+
+def _decide(args, ctx, decision: str) -> int:
+    ws = ctx.open(args.workspace)
+    try:
+        items = batch_mod.ALL if getattr(args, "all", False) else batch_mod.parse_items(args.items)
+        confirm = _ask(ctx, "approve" if decision == batch_mod.APPROVED else "reject")
+        rec = batch_mod.decide(ws, args.batch, items, decision, by=args.by, reason=getattr(args, "reason", None),
+                               require_tty=True, stdin=ctx.stdin, confirm=confirm)
+    except (ValueError, batch_mod.BatchError) as exc:
+        raise CouldNotRun(str(exc)) from None
+    path = batch_mod.approval_path(ws, args.batch)
+    shown = batch_mod.decision_lines(batch_mod.load_batch(ws, args.batch), rec["decided"],
+                                     customer=batch_mod.customer_of(ws))
+    tail = [f"apply with: mseo actions apply --workspace {ws.slug} --batch {args.batch} [--dry-run]"] \
+        if decision == batch_mod.APPROVED else []
+    ctx.emit({**rec, "path": str(path),
+              "messages": [f"{decision} items {', '.join(map(str, rec['decided']))} of {args.batch} by {args.by.strip()}",
+                           *shown, f"record: {path}", *tail, *_todo_lines(ws)]})
     return EXIT_OK
 
 
 def cmd_approve(args, ctx) -> int:
-    ws = ctx.open(args.workspace)
-    try:
-        items = batch_mod.parse_items(args.items)
-        rec = batch_mod.approve(ws, args.batch, items, by=args.by, require_tty=True, stdin=ctx.stdin)
-    except batch_mod.ApprovalExists as exc:
-        ctx.emit({"status": "exists", "messages": [f"exists: {exc}"]})
-        return EXIT_EXISTS
-    except (ValueError, batch_mod.BatchError) as exc:
-        raise CouldNotRun(str(exc)) from None
-    path = batch_mod.approval_path(ws, args.batch)
-    shown = batch_mod.approve_lines(batch_mod.load_batch(ws, args.batch), items)
-    ctx.emit({**rec, "path": str(path),
-              "messages": [f"approved items {', '.join(str(i['n']) for i in rec['items'])} of {args.batch} by {rec['approved_by']}",
-                           "the script will apply exactly these rows (signed in the record):", *shown, f"record: {path}"]})
-    return EXIT_OK
+    return _decide(args, ctx, batch_mod.APPROVED)
+
+
+def cmd_reject(args, ctx) -> int:
+    return _decide(args, ctx, batch_mod.REJECTED)
 
 
 def cmd_apply(args, ctx) -> int:
     ws = ctx.open(args.workspace)
     try:
-        out = batch_mod.apply(ws, args.batch, dry_run=args.dry_run, confirm_pasted=args.confirm_pasted)
+        out = batch_mod.apply(ws, args.batch, dry_run=args.dry_run)
     except batch_mod.BatchError as exc:
         raise CouldNotRun(str(exc)) from None
-    ctx.emit({**out, "messages": batch_mod.apply_lines(out)})
-    return EXIT_OK
+    ctx.emit({**out, "messages": [*batch_mod.apply_lines(out), *([] if args.dry_run else _todo_lines(ws))]})
+    return EXIT_FAIL if batch_mod.apply_failed(out) else EXIT_OK
 
 
-def cmd_status(args, ctx) -> int:
+def cmd_undo(args, ctx) -> int:
     ws = ctx.open(args.workspace)
     try:
-        out = batch_mod.status(ws, args.week)
-    except (NoTables, batch_mod.BatchError) as exc:
+        batch = batch_mod.undo(ws, args.change)
+    except batch_mod.BatchError as exc:
         raise CouldNotRun(str(exc)) from None
-    ctx.emit({**out, "messages": batch_mod.status_lines(out)})
-    return EXIT_FAIL if out["failed"] else EXIT_OK
+    head = f"undo batch {batch['batch_id']} for change {args.change} -> data/batches/{batch['batch_id']}.json"
+    lines = batch_mod.item_lines(batch, customer=batch_mod.customer_of(ws))
+    ctx.emit({**batch, "messages": [head, *lines, *_commands(ws.slug, batch["batch_id"])]})
+    return EXIT_OK
 
 
 def register(sub, parents) -> None:
@@ -114,27 +166,34 @@ def register(sub, parents) -> None:
     au.add_argument("--week", required=True, help="ISO week, e.g. 2026-W44")
     au.set_defaults(func=cmd_audit, command_id="ads audit")
 
-    actions = sub.add_parser("actions", help="Numbered action batches: propose, approve by number, apply")
+    actions = sub.add_parser("actions", help="Numbered action batches: propose, approve or reject by number, apply, undo")
     xsub = actions.add_subparsers(dest="actions_command", required=True, parser_class=type(actions))
     pr = xsub.add_parser("propose", parents=[parents.workspace, parents.json],
-                         help="Write data/batches/<batch_id>.json from the week's sheet tables")
+                         help="Write data/batches/<batch_id>.json from the week's Ads tables")
     pr.add_argument("--week", required=True, help="ISO week, e.g. 2026-W44")
     pr.add_argument("--ignore-tracking", action="store_true",
                     help="Propose although the tracking gate fails; recorded in the batch as tracking_overridden")
     pr.set_defaults(func=cmd_propose, command_id="actions propose")
     ap = xsub.add_parser("approve", parents=[parents.workspace, parents.json],
-                         help="Write the approval record outside the workspace for the numbered items")
+                         help="Record an approval for the numbered items, outside the workspace (needs a terminal)")
     ap.add_argument("--batch", required=True, help="Batch id, e.g. 20261109T150000Z-fx-1a2b")
-    ap.add_argument("--items", required=True, help="Item numbers, e.g. 1,3-5")
-    ap.add_argument("--by", required=True, help="Who approves (recorded as approved_by)")
+    which = ap.add_mutually_exclusive_group(required=True)
+    which.add_argument("--items", help="Item numbers, e.g. 1,3-5")
+    which.add_argument("--all", action="store_true", help="Every item still proposed")
+    ap.add_argument("--by", required=True, help="Who approves (recorded as by)")
     ap.set_defaults(func=cmd_approve, command_id="actions approve")
+    rj = xsub.add_parser("reject", parents=[parents.workspace, parents.json],
+                         help="Record a rejection, with its reason, for the numbered items (needs a terminal)")
+    rj.add_argument("--batch", required=True, help="Batch id")
+    rj.add_argument("--items", required=True, help="Item numbers, e.g. 2")
+    rj.add_argument("--reason", required=True, help="Why the items are rejected (recorded)")
+    rj.add_argument("--by", required=True, help="Who rejects (recorded as by)")
+    rj.set_defaults(func=cmd_reject, command_id="actions reject")
     al = xsub.add_parser("apply", parents=[parents.workspace, parents.json, parents.dry_run],
-                         help="Verify the approval and write the approved_changes CSV for the Ads Script")
+                         help="Apply the approved items through the Google Ads API (--dry-run validates only)")
     al.add_argument("--batch", required=True, help="Batch id")
-    al.add_argument("--confirm-pasted", action="store_true",
-                    help="The CSV rows are in the Sheet's approved_changes tab: record pasted_at on the script items")
     al.set_defaults(func=cmd_apply, command_id="actions apply")
-    st = xsub.add_parser("status", parents=[parents.workspace, parents.json],
-                         help="Read the week's applied_log tab and mark pasted items applied (or failed)")
-    st.add_argument("--week", required=True, help="ISO week whose sheet run holds the applied_log, e.g. 2026-W45")
-    st.set_defaults(func=cmd_status, command_id="actions status")
+    ud = xsub.add_parser("undo", parents=[parents.workspace, parents.json],
+                         help="Write a one-item undo batch from a change record; approve and apply it like any batch")
+    ud.add_argument("--change", required=True, help="Change id, <batch_id>-<n>-<k> (data/changes/<id>.json)")
+    ud.set_defaults(func=cmd_undo, command_id="actions undo")

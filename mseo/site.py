@@ -12,7 +12,6 @@ www inconsistency, a Core Web Vital over its threshold. info = AI crawler blocks
 
 from __future__ import annotations
 
-import json
 import os
 import ssl
 import urllib.error
@@ -26,6 +25,7 @@ from mseo.exits import EXIT_COULD_NOT_RUN, EXIT_FAIL, EXIT_OK
 from mseo.fsutil import write_json_atomic
 from mseo.site_checks import indexnow, page as page_mod, sitewide
 from mseo.site_checks.page import finding
+from mseo import fsutil
 
 NEWEST_POSTS = 5
 LINK_CAP = 50
@@ -98,7 +98,7 @@ def link_via_fetch(fetch):
 def newest_posts(ws, site: str) -> list[str]:
     """URLs of the newest published posts in the wp_posts list, newest first."""
     try:
-        posts = json.loads(ws.file("wp_posts").read_text(encoding="utf-8"))
+        posts = fsutil.read_regular_json(ws.file("wp_posts"))
     except (OSError, ValueError, KeyError):
         return []
     live = [p for p in posts if isinstance(p, dict) and p.get("slug") and p.get("status", "publish") == "publish"]

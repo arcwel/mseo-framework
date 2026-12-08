@@ -1,0 +1,100 @@
+/* Glass Sidebar design tokens. Source of truth: DESIGN.md */
+:root {
+  /* color: sky + night */
+  --gs-sky-top: #3b6db8;
+  --gs-sky-mid: #24457f;
+  --gs-night: #0c1222;
+  --gs-space: #060a16;
+
+  /* color: text */
+  --gs-text: #eef2fa;
+  --gs-muted: #93a0ba;
+  --gs-ink: #0e1424;
+
+  /* color: rail (the only opaque surface) */
+  --gs-rail: #ffffff;
+  --gs-rail-chip: #eef1f6;
+  --gs-rail-chip-hover: #e2e7f0;
+  --gs-rail-label: #a8b1c2;
+
+  /* color: accents */
+  --gs-primary: #2f6bf0;
+  --gs-primary-deep: #1f4fd1;
+  --gs-gold: #f6c25b;
+  --gs-gold-deep: #eea93a;
+  --gs-badge: #f3a43b;
+  --gs-presence: #22c55e;
+  --gs-avatar-a: #fdba8c;
+  --gs-avatar-b: #f07f4f;
+  --gs-dot-amber: #f5b54a;
+  --gs-dot-green: #34d399;
+  --gs-dot-pink: #f472b6;
+  --gs-focus: #9cc0ff;
+
+  /* glass */
+  --gs-glass-fill: rgb(255 255 255 / 0.07);
+  --gs-glass-fill-hover: rgb(255 255 255 / 0.13);
+  --gs-glass-border: rgb(255 255 255 / 0.16);
+  --gs-glass-highlight: inset 0 1px 0 rgb(255 255 255 / 0.22);
+  --gs-glass-blur: blur(24px) saturate(140%);
+  --gs-panel-fill: linear-gradient(
+    180deg,
+    rgb(88 140 220 / 0.78) 0%,
+    rgb(54 96 176 / 0.6) 26%,
+    rgb(22 34 62 / 0.72) 58%,
+    rgb(12 18 34 / 0.86) 100%
+  );
+  --gs-panel-shadow: 0 30px 70px -20px rgb(0 0 0 / 0.55);
+
+  /* type */
+  --gs-font: "Plus Jakarta Sans", ui-sans-serif, sans-serif;
+  --gs-fs-brand: 15px;
+  --gs-fs-item: 13.5px;
+  --gs-fs-body: 12px;
+  --gs-fs-meta: 11px;
+  --gs-fs-section: 10.5px;
+  --gs-fs-rail: 9.5px;
+
+  /* geometry */
+  --gs-w-collapsed: 80px;
+  --gs-w-expanded: 312px;
+  --gs-rail-w: 56px;
+  --gs-pad: 12px;
+  --gs-item-h: 40px;
+  --gs-item-gap: 6px;
+  --gs-r-panel: 28px;
+  --gs-r-rail: 22px;
+  --gs-r-item: 14px;
+  --gs-r-chip: 10px;
+
+  /* motion */
+  --gs-ease-glide: cubic-bezier(0.22, 0.9, 0.24, 1);
+  --gs-t-glide: 450ms;
+  --gs-t-expand: 520ms;
+  --gs-t-fade: 260ms;
+  --gs-t-ripple: 550ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --gs-t-glide: 0ms;
+    --gs-t-expand: 0ms;
+    --gs-t-fade: 0ms;
+    --gs-t-ripple: 0ms;
+  }
+}
+
+/* Light theme: dawn instead of dusk. Same names, new values. */
+:root[data-theme="light"] {
+  --gs-text: #142036;
+  --gs-muted: #55627a;
+  --gs-glass-fill: rgb(255 255 255 / 0.5);
+  --gs-glass-fill-hover: rgb(255 255 255 / 0.75);
+  --gs-glass-border: rgb(20 32 54 / 0.1);
+  --gs-glass-highlight: inset 0 1px 0 rgb(255 255 255 / 0.9);
+  --gs-panel-fill: linear-gradient(180deg, rgb(196 218 250 / 0.82) 0%, rgb(222 233 250 / 0.74) 40%, rgb(240 244 251 / 0.84) 100%);
+  --gs-panel-shadow: 0 30px 70px -30px rgb(30 50 90 / 0.35);
+  --gs-night: #e8eef8;
+  --gs-rail-chip: #eef2f8;
+  --gs-focus: #2f6bf0;
+}

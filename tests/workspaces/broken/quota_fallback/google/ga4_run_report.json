@@ -1,0 +1,20 @@
+{
+  "_note": "fx's GA4 Data API answer to runReport on every try: 429 RESOURCE_EXHAUSTED (synthetic). The API pull records fallback_reason quota and the browser pulls GA4 in the same job, recorded as fallback_used.",
+  "url": "https://analyticsdata.googleapis.com/v1beta/properties/481516234:runReport",
+  "status": 429,
+  "body": {
+    "error": {
+      "code": 429,
+      "message": "Exhausted property tokens per day for a property. This property has exhausted its quota for the day.",
+      "status": "RESOURCE_EXHAUSTED",
+      "details": [
+        {
+          "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+          "reason": "RATE_LIMIT_EXCEEDED",
+          "domain": "googleapis.com",
+          "metadata": {"service": "analyticsdata.googleapis.com"}
+        }
+      ]
+    }
+  }
+}

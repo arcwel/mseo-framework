@@ -1,0 +1,68 @@
+{
+  "rows": [
+    {
+      "keys": [
+        "2026-10-26"
+      ],
+      "clicks": 3,
+      "impressions": 100,
+      "ctr": 0.03,
+      "position": 8.5
+    },
+    {
+      "keys": [
+        "2026-10-27"
+      ],
+      "clicks": 4,
+      "impressions": 110,
+      "ctr": 0.03636363636363636,
+      "position": 8.4
+    },
+    {
+      "keys": [
+        "2026-10-28"
+      ],
+      "clicks": 5,
+      "impressions": 120,
+      "ctr": 0.041666666666666664,
+      "position": 8.3
+    },
+    {
+      "keys": [
+        "2026-10-29"
+      ],
+      "clicks": 6,
+      "impressions": 130,
+      "ctr": 0.046153846153846156,
+      "position": 8.2
+    },
+    {
+      "keys": [
+        "2026-10-30"
+      ],
+      "clicks": 7,
+      "impressions": 140,
+      "ctr": 0.05,
+      "position": 8.1
+    },
+    {
+      "keys": [
+        "2026-10-31"
+      ],
+      "clicks": 8,
+      "impressions": 150,
+      "ctr": 0.05333333333333334,
+      "position": 8.0
+    },
+    {
+      "keys": [
+        "2026-11-01"
+      ],
+      "clicks": 9,
+      "impressions": 160,
+      "ctr": 0.05625,
+      "position": 7.9
+    }
+  ],
+  "responseAggregationType": "byProperty"
+}

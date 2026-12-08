@@ -38,7 +38,7 @@ def test_launchd_jobs_start_outside_every_workspace_with_safe_path(ws):
 # M: customer.json holds the expected account IDs; the agent must not edit it.
 
 def test_customer_json_is_closed_to_agent_edits(root):
-    s = seal.generate_settings("fx", ["fy"], root)
+    s = seal.generate_settings("fx", root)
     assert any(r.startswith("Edit(/") and r.endswith("/fx/customer.json)") for r in s["permissions"]["deny"])
     assert str(root / "fx" / "customer.json") in s["sandbox"]["filesystem"]["denyWrite"]
 
@@ -134,7 +134,7 @@ def test_watchdog_state_that_is_not_a_dict_resets(tmp_path, monkeypatch):
     monkeypatch.setenv("MSEO_STATE_DIR", str(tmp_path / "state"))
     (tmp_path / "state").mkdir()
     (tmp_path / "state" / "alerts.json").write_text("[]")
-    assert watchdog.load_state() == {"keys": {}, "cleared": [], "summary_sent": None}
+    assert watchdog.load_state() == {"keys": {}, "cleared": [], "summary_sent": None, "sent_jobs": {}}
 
 
 def test_alert_subject_has_no_line_breaks():
@@ -190,4 +190,5 @@ def test_a_malformed_run_record_never_stops_the_watchdog(ws):
     (bad / "record.json").write_text('{"schema_version": "mseo.run/2", "source": "ga4"}')
     (ws.path("data", "runs", "20261107T000000Z-ga4-beef")).mkdir()
     (ws.path("data", "runs", "20261107T000000Z-ga4-beef", "record.json")).write_text("[1, 2]")
-    assert watchdog.scan_workspace(ws, dt.datetime(2026, 11, 10, tzinfo=dt.timezone.utc), scheduled=False) == []
+    found = watchdog.scan_workspace(ws, dt.datetime(2026, 11, 10, tzinfo=dt.timezone.utc), scheduled=False)
+    assert [f for f in found if f["condition"] != "ledger_not_started"] == []

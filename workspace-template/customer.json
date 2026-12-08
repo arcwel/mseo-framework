@@ -40,6 +40,10 @@
       "time": "06:00"
     }
   },
+  "_budget": "Tokens one weekly job may spend; doctor requires it. Raise it if the weekly run stops on budget.",
+  "budget": {
+    "weekly_tokens": 8000000
+  },
   "accounts": {
     "google_ads": {
       "id": "<Google Ads customer ID, NNN-NNN-NNNN>"

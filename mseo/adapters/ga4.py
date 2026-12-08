@@ -12,6 +12,7 @@ import datetime as dt
 from pathlib import Path
 
 from mseo.adapters.export import ExportError, LayoutChanged, number, write_table
+from mseo import fsutil
 
 SOURCE = "ga4"
 LAG_DAYS = 2
@@ -35,7 +36,7 @@ def _read_export(path: Path, columns: dict, optional: set):
     """(meta, DictReader rows, picked column names) for any GA4 UI export: '# Start date' / '# End date' lines, then
     the table. LayoutChanged when a required column is missing."""
     try:
-        lines = path.read_text(encoding="utf-8-sig").splitlines()
+        lines = fsutil.read_regular_text(path, encoding="utf-8-sig").splitlines()
     except (OSError, UnicodeDecodeError) as exc:
         raise ExportError(f"{path.name} could not be read ({exc})") from None
     meta, body = {}, []

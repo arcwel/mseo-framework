@@ -1,6 +1,8 @@
-Open {url} in a new tab of the Chrome window you are connected to.
+Open {home_url} in a new tab of the Chrome window you are connected to.
 If Google shows "Choose an account", click only the entry whose text is {email}. Never choose another account, never
 sign in, sign out or add an account. If {email} is not listed, stop and reply `failed: identity not listed`.
+Once that page has loaded, navigate the same tab to {url}. The report loads slowly: use find for "Total clicks"
+and, until it is found, wait 5 seconds and try again, up to 60 seconds in all.
 
 This is the Search Console Performance report for {start_human} to {end_human}. Check that the date filter shows
 exactly that range; if it does not, set a custom range from {start_human} to {end_human} (the only change you may make).

@@ -19,13 +19,13 @@ one length band. Nothing here knows an industry: places come from the research f
 from __future__ import annotations
 
 import datetime as dt
-import json
 import re
 from dataclasses import dataclass, field
 
 from mseo.content import md as md_mod
 from mseo.content import places, recipes
 from mseo.content.links import URL_RE
+from mseo import fsutil
 
 MARKER_RE = re.compile(r"^\s*<!--\s*block:\s*([\w-]+)\s*-->\s*$")
 # The body cannot cross another "<!--": a draft made of repeated openers is read in one linear pass (audit L3).
@@ -454,11 +454,11 @@ def research_inputs(draft, ws) -> tuple[set[str], str]:
     """(places, used) from the draft's research sidecar and file; the city alone when there is none."""
     places, used = set(), ""
     try:
-        side = json.loads(ws.contains(draft.sidecar(".research.json")).read_text(encoding="utf-8"))
+        side = fsutil.read_regular_json(ws.contains(draft.sidecar(".research.json")))
         used = str(side.get("used", "")) if isinstance(side, dict) else ""
         path = ws.path(str(side.get("file", ""))) if isinstance(side, dict) and side.get("file") else None
         if path and path.is_file():
-            places = research_places(path.read_text(encoding="utf-8"))
+            places = research_places(fsutil.read_regular_text(path))
     except Exception:  # noqa: BLE001 - the research gate reports a broken sidecar; here it only means fewer places
         pass
     city = city_of(ws)
@@ -467,7 +467,7 @@ def research_inputs(draft, ws) -> tuple[set[str], str]:
 
 def load_facts(ws) -> dict:
     try:
-        data = json.loads(ws.file("facts").read_text(encoding="utf-8"))
+        data = fsutil.read_regular_json(ws.file("facts"))
     except (OSError, ValueError) as exc:
         raise ValueError(f"facts file could not be read ({exc})") from exc
     return data if isinstance(data, dict) else {}
@@ -479,7 +479,7 @@ def footers_of(ws) -> list[str]:
 
 def read_log(ws) -> dict:
     try:
-        return json.loads(ws.file("content_log").read_text(encoding="utf-8"))
+        return fsutil.read_regular_json(ws.file("content_log"))
     except (OSError, ValueError) as exc:
         raise ValueError(f"content log could not be read ({exc})") from exc
 

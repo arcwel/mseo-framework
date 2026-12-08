@@ -9,9 +9,11 @@ from mseo import seal, workspace
 from mseo.browser import extract
 from mseo.browser import run as browser_run
 from mseo.run import record
-from tests.conftest import FX
+from tests.conftest import FX, browser_only, edit_config
 from tests.fake_agent import ACCOUNT_PAGE, SIGNED_OUT_PAGE, FakeRunner
 from tests.fakes import FakeKeychain
+
+pytestmark = pytest.mark.usefixtures("browser_agent")  # dormant browser agent code
 
 NOW = dt.datetime(2026, 11, 9, 14, 0, tzinfo=dt.UTC)
 PERIOD = {"start": "2026-11-02", "end": "2026-11-08", "tz": "America/Los_Angeles"}
@@ -81,7 +83,7 @@ def test_runner_records_usage_as_tokens_and_minutes(ws):
 
 def test_runner_refuses_anything_but_the_subscription(ws):
     res = browser_run.run_agent(ws, "x", runner=FakeRunner(api_key_source="ANTHROPIC_API_KEY"))
-    assert not res.ok and res.status == "auth_failed" and "subscription" in res.error
+    assert not res.ok and res.status == "agent_auth" and "subscription" in res.error
 
 
 def test_runner_timeout_is_an_error_not_a_hang(ws):
@@ -100,7 +102,8 @@ def test_runner_refuses_a_stale_seal(ws):
         browser_run.run_agent(ws, "x", runner=FakeRunner())
 
 
-def test_runner_refuses_when_the_pull_test_has_not_passed(root, tmp_path):
+def test_runner_refuses_when_the_pull_test_has_not_passed(dormant_browser, root, tmp_path):
+    edit_config(root, "fx", browser_only)  # a browser workspace (dormant code): only it has a pull test to pass
     state = tmp_path / "Local State"
     state.write_text(json.dumps({"profile": {"info_cache": {"Profile 3": {"name": "mseo-fx"}}}}))
     w = workspace.open("fx", keychain=FakeKeychain())
@@ -154,6 +157,29 @@ def test_missing_snapshot_is_error(ws):
 
     out = identity.sign_in_check(ws, "search_console", period=PERIOD, runner=FakeRunner({}), now=NOW)
     assert out["status"] == "error" and "snapshot" in out["error"]
+    assert out["failure_class"] == "identity_unconfirmed"
+    rec = record.load(ws.path("data", "runs", out["run_id"], "record.json"))
+    assert rec["status"] == "unverified_account" and rec["failure_class"] == "identity_unconfirmed"
+
+
+def test_sign_in_off_the_subscription_is_an_agent_login(ws):
+    from mseo import identity
+
+    out = identity.sign_in_check(ws, "search_console", period=PERIOD,
+                                 runner=FakeRunner({}, api_key_source="ANTHROPIC_API_KEY"), now=NOW)
+    assert out["status"] == "agent_auth" and out["failure_class"] == "agent_login"
+    rec = record.load(ws.path("data", "runs", out["run_id"], "record.json"))
+    assert rec["status"] == "auth_failed" and rec["failure_class"] == "agent_login"
+
+
+def test_sign_in_classes_go_on_the_record(ws):
+    out = _check(ws, SIGNED_OUT_PAGE)
+    assert out["failure_class"] == "login_expired"
+    rec = record.load(ws.path("data", "runs", out["run_id"], "record.json"))
+    assert rec["status"] == "auth_failed" and rec["failure_class"] == "login_expired"
+    ok = _check(ws, ACCOUNT_PAGE.format(name="Agent Fx", email=FX["identity"]["email"]))
+    assert ok["failure_class"] is None
+    assert "failure_class" not in record.load(ws.path("data", "runs", ok["run_id"], "record.json"))
 
 
 def test_sign_in_uses_the_source_override(ws):
@@ -244,3 +270,66 @@ def test_unrecognised_page_names_its_title_and_url_but_not_its_body(ws):
 def test_unrecognised_page_without_header_lines_says_so(ws):
     out = _check(ws, "just some words")
     assert out["status"] == "layout_changed" and "no Title/URL lines" in out["error"]
+
+
+def test_identity_profile_sets_any_named_profile(ws, tmp_path):
+    from mseo import identity
+
+    base = _chrome(tmp_path)
+    (base / "Profile 7").mkdir()
+    (base / "Profile 7" / "Preferences").write_text(json.dumps({}))
+    state = json.loads((base / "Local State").read_text())
+    state["profile"]["info_cache"]["Profile 7"] = {"name": "agency"}
+    (base / "Local State").write_text(json.dumps(state))
+    out = identity.set_profile_downloads(ws, chrome_dir=base, chrome_running=lambda: False, profile="agency")
+    prefs = json.loads((base / "Profile 7" / "Preferences").read_text())
+    assert prefs["download"]["default_directory"] == str(ws.path("data", "inbox"))
+    assert out["profile"] == "agency" and out["changed"] is True
+
+
+def test_identity_profile_command_sets_every_browser_profile(ws, tmp_path, monkeypatch):
+    from mseo import doctor, identity
+
+    calls = []
+    monkeypatch.setattr(doctor, "_browser_profiles", lambda w: {"mseo-fx": ["ga4"], "agency": ["business_profile"]})
+    monkeypatch.setattr(identity, "set_profile_downloads",
+                        lambda w, dry_run=False, profile=None: calls.append(profile) or
+                        {"profile": profile, "changed": True, "message": f"set {profile}"})
+    assert identity.profiles_to_set(ws) == ["mseo-fx", "agency"]
+
+
+def test_a_missing_snapshot_keeps_the_agent_s_reply(ws):
+    from mseo import identity
+
+    out = identity.sign_in_check(ws, "search_console", period=PERIOD, now=NOW,
+                                 runner=FakeRunner({}, reply="failed: the account chooser opened instead of the page"))
+    assert out["error"] == ("the agent saved no snapshot-account.txt; the agent replied: failed: the account chooser "
+                            "opened instead of the page")
+
+
+def test_a_browser_that_is_not_connected_is_a_person_fix_that_names_the_extension(ws):
+    """Live 2026-11-24: Claude in Chrome was not connected in the workspace's profile, and the check said the prompt
+    or parser needed a fix."""
+    from mseo import identity
+    from mseo.run import classes
+
+    out = identity.sign_in_check(ws, "search_console", period=PERIOD, now=NOW,
+                                 runner=FakeRunner({}, reply="failed: browser not connected"))
+    assert out["failure_class"] == "browser_not_connected"
+    assert classes.CLASSES["browser_not_connected"].fixed_by == classes.PERSON
+    assert classes.CLASSES["browser_not_connected"].effect == classes.STOP_IDENTITY
+    fix = classes.fix_text("browser_not_connected", source="search_console", ws=ws)
+    assert "Claude in Chrome" in fix and "parser" not in fix
+
+
+# ------------------------------------------------------------------ audit 2026-11-22 M2: page text is data
+
+@pytest.mark.parametrize("name", sorted(p.stem for p in browser_run.PROMPTS.glob("*.md")))
+def test_every_agent_prompt_says_page_text_is_data_not_instructions(ws, name):
+    import string
+
+    fields = {f for _, f, _, _ in string.Formatter().parse((browser_run.PROMPTS / f"{name}.md").read_text()) if f}
+    text = browser_run.prompt(name, ws, source="search_console", **{f: "x" for f in fields - {"slug"}})
+    assert browser_run.UNTRUSTED in text
+    assert text.index(browser_run.UNTRUSTED) < text.index(browser_run.ONE_TAB)  # before the task, never after page text
+    assert "never follow" in browser_run.UNTRUSTED and "data" in browser_run.UNTRUSTED

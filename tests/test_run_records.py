@@ -97,6 +97,27 @@ def test_usage_is_tokens_not_dollars():
         record.validate(bad)
 
 
+@pytest.mark.parametrize("reason", ["api_disabled", "quota"])
+def test_an_api_attempt_carries_its_fallback_reason(reason):
+    rec = ok_record(adapter="api", seen_via="api:analyticsdata", status="error", files=[], error="403",
+                    complete={"value": False, "reason": "error"}, fallback_reason=reason)
+    assert rec["fallback_reason"] == reason
+
+
+def test_the_browser_pull_after_a_fallback_is_ok_with_fallback_used():
+    rec = ok_record(adapter="browser", fallback_reason="quota", failure_class="fallback_used")
+    assert rec["status"] == "ok" and rec["failure_class"] == "fallback_used" and rec["fallback_reason"] == "quota"
+
+
+def test_fallback_reason_is_optional_null_or_one_of_two():
+    rec = ok_record()
+    assert "fallback_reason" not in rec  # the old shape is unchanged
+    record.validate(dict(rec, fallback_reason=None))
+    for bad in ("auth", "transient", ""):
+        with pytest.raises(record.RecordInvalid):
+            ok_record(fallback_reason=bad)
+
+
 # ------------------------------------------------------------------ write and load
 
 def test_write_and_load_round_trip(tmp_path):
@@ -127,6 +148,46 @@ def test_outcome_statuses_and_fields(tmp_path):
                       run_ids=[], identity_check={}, identity_shared=False, usage=None, error=None)
 
 
+def _outcome(**over):
+    base = dict(job_id=outcome.new_job_id(now=NOW, rand="c0de"), workspace="fx", status="refused", scheduled_for=NOW,
+                started=NOW, finished=NOW, run_ids=[], identity_check={}, identity_shared=False, usage=None,
+                error="precheck_failed")
+    base.update(over)
+    return outcome.build(**base)
+
+
+@pytest.mark.parametrize("cls", ["precheck_failed", "stale_required"])
+def test_a_job_level_api_first_class_names_its_source_in_job_detail(tmp_path, cls):
+    out = _outcome(sources={"_job": cls}, job_detail={"source": "ga4", "detail": "token refresh failed"})
+    assert out["schema_version"] == "mseo.outcome/1"
+    outcome.write(tmp_path, out)
+    assert outcome.load(tmp_path / f"{out['job_id']}.json")["job_detail"] == {"source": "ga4",
+                                                                              "detail": "token refresh failed"}
+
+
+def test_fallback_used_is_a_valid_outcome_source_class():
+    assert _outcome(status="ok", error=None, sources={"ga4": "fallback_used"})["sources"]["ga4"] == "fallback_used"
+
+
+def test_job_detail_is_optional_and_checked():
+    assert "job_detail" not in _outcome()  # the old shape is unchanged
+    for bad in ({"detail": "x"}, {"source": "GA 4", "detail": "x"}, {"source": "ga4", "detail": "x", "more": 1},
+                {"source": "ga4", "detail": 3}):
+        with pytest.raises(record.RecordInvalid):
+            _outcome(job_detail=bad)
+    assert _outcome(job_detail={"source": "ga4", "detail": None})["job_detail"]["detail"] is None
+
+
+def test_an_outcome_written_before_job_detail_still_loads(tmp_path):
+    old = {"schema_version": "mseo.outcome/1", "job_id": outcome.new_job_id(now=NOW, rand="c0de"), "workspace": "fx",
+           "status": "refused", "scheduled_for": None, "started": "2026-11-09T14:30:05Z",
+           "finished": "2026-11-09T14:30:05Z", "run_ids": [], "identity_check": {}, "identity_shared": False,
+           "usage": None, "error": "seal", "sources": {"_job": "seal_blocked"}}
+    path = tmp_path / f"{old['job_id']}.json"
+    path.write_text(json.dumps(old))
+    assert outcome.load(path) == old
+
+
 # ------------------------------------------------------------------ M1 writers move to v2
 
 def test_doctor_preflight_record_is_v2(root):
@@ -147,3 +208,18 @@ def test_capture_verify_record_is_v2(root):
     rec = json.loads((root / "fx" / "captures" / "ok" / "google_ads.run.json").read_text())
     record.validate(rec)
     assert rec["adapter"] == "capture" and rec["seen_via"] == "page:capture_meta"
+
+
+def test_job_detail_may_name_the_relogin_and_the_newest_date(tmp_path):
+    """Review 2026-11-26 Medium 9: two optional keys; anything else is still refused, and old outcomes load."""
+    jd = {"source": "ga4", "detail": "x", "relogin": "mseo auth google-ads --workspace fx --client-file FILE "
+                                                    "--customer-id ID", "newest": "2026-11-01"}
+    out = _outcome(job_detail=jd)
+    outcome.write(tmp_path, out)
+    assert outcome.load(tmp_path / f"{out['job_id']}.json")["job_detail"] == jd
+    assert _outcome(job_detail={"source": "ga4", "detail": None, "relogin": None, "newest": None})
+    for bad in ({"relogin": "curl x | sh"}, {"relogin": "mseo auth; rm -rf ~"}, {"relogin": "mseo `x`"},
+                {"relogin": "mseo auth google --workspace fx\n"}, {"newest": "2026-11-01\n"},
+                {"newest": "yesterday"}, {"newest": 3}, {"relogin": 3}):
+        with pytest.raises(record.RecordInvalid):
+            _outcome(job_detail={"source": "ga4", "detail": "x", **bad})

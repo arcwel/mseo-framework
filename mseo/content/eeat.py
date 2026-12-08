@@ -11,11 +11,11 @@ sources count from recipes.json `sources_min`. Returns (passed, detail); ValueEr
 from __future__ import annotations
 
 import datetime as dt
-import json
 import re
 import urllib.parse
 
 from mseo.content import recipes, variation
+from mseo import fsutil
 
 REVIEWED_RE = re.compile(r"(?:reviewed|updated|datemodified|date modified)\W{0,3}(?:on\s+)?(\d{4}-\d{2}-\d{2})", re.I)
 MAX_REVIEW_AGE_DAYS = 400
@@ -25,7 +25,7 @@ OWN_CONFIRMED = "own-confirmed"
 
 def author_of(ws) -> dict:
     try:
-        facts = json.loads(ws.file("facts").read_text(encoding="utf-8"))
+        facts = fsutil.read_regular_json(ws.file("facts"))
     except (OSError, ValueError) as exc:
         raise ValueError(f"facts file could not be read ({exc})") from exc
     author = facts.get("author") if isinstance(facts, dict) else None
@@ -102,7 +102,7 @@ def check_draft(draft, ws, today: dt.date) -> tuple[bool, str]:
     sidecar = None
     used = ""
     try:
-        sidecar = json.loads(ws.contains(draft.sidecar(".research.json")).read_text(encoding="utf-8"))
+        sidecar = fsutil.read_regular_json(ws.contains(draft.sidecar(".research.json")))
         used = str(sidecar.get("used", "")) if isinstance(sidecar, dict) else ""
     except Exception:  # noqa: BLE001 - the research gate reports a broken sidecar
         sidecar = None

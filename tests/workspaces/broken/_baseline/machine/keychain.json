@@ -1,0 +1,32 @@
+{
+  "mseo.fx.wordpress": {
+    "site": "https://example-shop.test",
+    "user": "u",
+    "app_password": "p"
+  },
+  "mseo.fx.google_oauth": {
+    "client_id": "cid",
+    "client_secret": "cs",
+    "refresh_token": "rt",
+    "consent_email": "agent-fx@agency.example",
+    "scopes": "openid email"
+  },
+  "mseo.fx.google_ads_api": {
+    "client_id": "cid",
+    "client_secret": "cs",
+    "refresh_token": "rt",
+    "consent_email": "agent-fx@agency.example",
+    "scopes": "openid email",
+    "customer_id": "1112223333"
+  },
+  "mseo.fx.google_business_api": {
+    "client_id": "cid",
+    "client_secret": "cs",
+    "refresh_token": "rt",
+    "consent_email": "agent-fx@agency.example",
+    "scopes": "openid email"
+  },
+  "mseo.fx.pagespeed": {
+    "key": "k"
+  }
+}

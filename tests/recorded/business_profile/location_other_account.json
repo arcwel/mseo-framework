@@ -1,0 +1,22 @@
+{
+  "name": "locations/9000800070006000500",
+  "title": "Another Shop",
+  "storefrontAddress": {
+    "regionCode": "US",
+    "languageCode": "en",
+    "postalCode": "95000",
+    "administrativeArea": "CA",
+    "locality": "Testville",
+    "addressLines": [
+      "Unit A, Sample Plaza"
+    ]
+  },
+  "metadata": {
+    "hasGoogleUpdated": false,
+    "hasPendingEdits": false,
+    "canDelete": true,
+    "hasVoiceOfMerchant": true,
+    "mapsUri": "https://maps.google.com/maps?cid=1",
+    "newReviewUri": "https://search.google.com/local/writereview?placeid=SYNTHETIC"
+  }
+}

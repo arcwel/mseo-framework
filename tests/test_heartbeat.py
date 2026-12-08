@@ -10,9 +10,10 @@ from mseo import cli, watchdog, workspace
 from mseo.fsutil import write_json_atomic
 from tests.conftest import FX
 from tests.fakes import FakeKeychain
-from tests.test_watchdog import FROM, NOW, TO, _healthy, _schedule, env  # noqa: F401 - fixture and helpers
+from tests.test_watchdog import FROM, NOW, TO, _healthy, _outcome, _record, _schedule, env  # noqa: F401 - fixture and helpers
 
 HB_URL = "https://hc.example/ping/0123456789abcdef"
+OPERATOR_FINDINGS = watchdog.operator_findings  # the real one: the shared env fixture stubs it out
 DAY = dt.date(2026, 11, 10)  # a Tuesday: the last complete week is 2026-W45
 W = "2026-W45"
 
@@ -147,3 +148,225 @@ def test_a_draft_without_a_passing_check_is_not_awaiting_approval(env):
     ws = _ws()
     write_json_atomic(ws.path("drafts", "good_article.md.check.json"), {"result": "fail", "slug": "good-article"})
     assert not any("awaiting" in l for l in watchdog.workspace_sections(ws, DAY))
+
+
+# ------------------------------------------------------------------ a missing heartbeat is reported (audit 2026-11-22 H4)
+
+def _missing(result):
+    return [f for f in result["findings"] if f["condition"] == "heartbeat_missing"]
+
+
+def test_the_watchdog_alerts_when_no_heartbeat_is_configured(env, monkeypatch):
+    monkeypatch.setattr(watchdog, "operator_findings", OPERATOR_FINDINGS)
+    _cfg(env)
+    sent = []
+    result = watchdog.run(NOW, sender=sent.append, fetcher=Fetch())
+    found = _missing(result)
+    assert len(found) == 1 and found[0]["alert"] and "heartbeat_url" in found[0]["detail"]
+    assert any("heartbeat missing" in m["Subject"] for m in sent)
+    sent.clear()
+    watchdog.run(NOW + dt.timedelta(hours=6), sender=sent.append, fetcher=Fetch())
+    assert not any("heartbeat missing" in m["Subject"] for m in sent)  # once a day, like every other alert
+
+
+def test_a_configured_heartbeat_raises_no_finding(env, monkeypatch):
+    monkeypatch.setattr(watchdog, "operator_findings", OPERATOR_FINDINGS)
+    _cfg(env, heartbeat_url=HB_URL)
+    assert _missing(watchdog.run(NOW, sender=lambda m: None, fetcher=Fetch())) == []
+
+
+def test_doctor_fails_without_a_heartbeat_and_never_prints_the_token(env, monkeypatch):
+    from mseo import doctor
+
+    ws = workspace.open("fx", keychain=FakeKeychain())
+    monkeypatch.setenv("MSEO_ALERTS_CONFIG", str(env["root"].parent / "absent.toml"))
+    item = doctor.heartbeat_item()
+    assert not item["ok"] and "alerts are not configured" in item["detail"]
+    monkeypatch.setenv("MSEO_ALERTS_CONFIG", str(_cfg(env)))
+    item = doctor.heartbeat_item()
+    assert not item["ok"] and "heartbeat_url" in item["detail"]
+    assert item in doctor.run(ws).checks and doctor.run(ws).code != 0
+    _cfg(env, heartbeat_url=HB_URL)
+    item = doctor.heartbeat_item()
+    assert item["ok"] and "hc.example" in item["detail"] and "0123456789abcdef" not in item["detail"]
+
+
+# ------------------------------------------------------------------ the heartbeat is withheld (api-first section 8)
+
+def test_run_withholds_the_heartbeat_when_a_scheduled_workspace_has_not_run(env):
+    _cfg(env, heartbeat_url=HB_URL)
+    _schedule(env)  # scheduled, and no outcome for its last slot
+    f = Fetch()
+    result = watchdog.run(NOW, sender=lambda m: None, fetcher=f)
+    assert f.calls == []
+    hb = result["heartbeat"]
+    assert hb["status"] == "withheld" and "fx" in hb["reason"] and "not_run" in hb["reason"]
+    assert "0123456789abcdef" not in json.dumps(hb)
+
+
+def test_run_withholds_the_heartbeat_when_a_scheduled_source_is_stale(env):
+    _cfg(env, heartbeat_url=HB_URL)
+    _schedule(env)
+    ws = _ws()
+    _healthy(ws, NOW)
+    old = NOW - dt.timedelta(days=40)
+    _record(ws, "ga4", "ok", started=old - dt.timedelta(days=1), end=old.date())  # an older first record
+    for rec_dir in sorted(ws.path("data", "runs").iterdir()):  # drop ga4's fresh record
+        rec = json.loads((rec_dir / "record.json").read_text())
+        if rec["source"] == "ga4" and rec["period"]["end"] != old.date().isoformat():
+            (rec_dir / "record.json").unlink()
+    f = Fetch()
+    result = watchdog.run(NOW, sender=lambda m: None, fetcher=f)
+    assert f.calls == [] and result["heartbeat"]["status"] == "withheld"
+    assert "stale" in result["heartbeat"]["reason"] and "ga4" in result["heartbeat"]["reason"]
+
+
+def test_run_pings_when_every_scheduled_workspace_is_healthy(env):
+    _cfg(env, heartbeat_url=HB_URL)
+    _schedule(env)
+    _healthy(_ws(), NOW)
+    f = Fetch()
+    result = watchdog.run(NOW, sender=lambda m: None, fetcher=f)
+    assert result["heartbeat"]["status"] == "ok" and f.calls == [(HB_URL, 10)]
+
+
+def test_other_findings_do_not_withhold_the_heartbeat(env):
+    """Only not_run and stale mean the schedule itself stopped: a failed job alerts by email, and the switch stays
+    quiet only for a Mac or a schedule that has gone silent."""
+    _cfg(env, heartbeat_url=HB_URL)
+    _schedule(env)
+    ws = _ws()
+    _healthy(ws, NOW)
+    _outcome(ws, "failed", started=NOW - dt.timedelta(hours=1), kind="monthly", month="2026-10")
+    f = Fetch()
+    result = watchdog.run(NOW, sender=lambda m: None, fetcher=f)
+    assert any(x["condition"] == "monthly_failed" for x in result["findings"])
+    assert result["heartbeat"]["status"] == "ok"
+
+
+def test_the_status_line_says_the_heartbeat_was_withheld_and_why():
+    line = watchdog.heartbeat_line({"status": "withheld", "host": "hc.example", "reason": "fx: not_run"})
+    assert line == "heartbeat withheld (hc.example): fx: not_run"
+
+
+# ------------------------------------------------------------------ v2 batch states in the summary (item 23)
+
+def _v2_item(n, status, **extra):
+    return {"n": n, "type": "pause_keyword", "target": {}, "before": {}, "after": {}, "evidence": [],
+            "expected_metric": "cost", "item_hash": "0" * 64, "status": status, **extra}
+
+
+BATCH = "20261109T120000Z-fx-ab12"
+
+
+def test_summary_reads_v2_item_states_and_prints_the_decide_and_apply_commands(env):
+    ws = _ws()
+    write_json_atomic(ws.path("data", "batches", f"{BATCH}.json"), {
+        "schema_version": "mseo.batch/2", "batch_id": BATCH, "workspace": "fx", "week": W,
+        "created": "2026-11-09T12:00:00Z",
+        "items": [_v2_item(1, "proposed"), _v2_item(2, "approved"), _v2_item(3, "proposed"),
+                  _v2_item(4, "rejected"), _v2_item(5, "expired"), _v2_item(6, "applied"),
+                  _v2_item(7, "drifted"), _v2_item(8, "approved", appliable=False)]})
+    lines = watchdog.workspace_sections(ws, DAY)
+    assert "open action batch: 2 item(s) proposed and not approved" in lines
+    text = "\n".join(lines)
+    assert (f"batch {BATCH}: 2 proposed, 2 approved (1 not appliable), 1 rejected, 1 expired, 1 applied, 1 drifted"
+            in text)
+    assert f"mseo actions approve --workspace fx --batch {BATCH} --items 1,3 --by <name>" in text
+    assert f"mseo actions reject --workspace fx --batch {BATCH} --items 1,3 --reason <text> --by <name>" in text
+    assert f"mseo actions apply --workspace fx --batch {BATCH}" in text
+
+
+def test_a_proposed_item_that_is_not_appliable_is_never_offered_for_approval(env):
+    """An item proposed from Sheet data (`appliable: false`) has no resource names: apply would refuse it, so the
+    decide line leaves it out of approve. It can still be rejected."""
+    ws = _ws()
+    write_json_atomic(ws.path("data", "batches", f"{BATCH}.json"), {
+        "schema_version": "mseo.batch/2", "batch_id": BATCH, "workspace": "fx", "week": W,
+        "created": "2026-11-09T12:00:00Z",
+        "items": [_v2_item(1, "proposed"), _v2_item(2, "proposed", appliable=False), _v2_item(3, "proposed")]})
+    text = "\n".join(watchdog.workspace_sections(ws, DAY))
+    assert f"batch {BATCH}: 3 proposed (1 not appliable)" in text
+    assert f"mseo actions approve --workspace fx --batch {BATCH} --items 1,3 --by <name>" in text
+    assert f"mseo actions reject --workspace fx --batch {BATCH} --items 1,2,3 --reason <text> --by <name>" in text
+
+
+def test_a_batch_whose_only_proposed_item_is_not_appliable_offers_reject_only(env):
+    ws = _ws()
+    write_json_atomic(ws.path("data", "batches", f"{BATCH}.json"), {
+        "schema_version": "mseo.batch/2", "batch_id": BATCH, "workspace": "fx", "week": W,
+        "created": "2026-11-09T12:00:00Z", "items": [_v2_item(2, "proposed", appliable=False)]})
+    text = "\n".join(watchdog.workspace_sections(ws, DAY))
+    assert "mseo actions approve" not in text
+    assert f"mseo actions reject --workspace fx --batch {BATCH} --items 2 --reason <text> --by <name>" in text
+
+
+def test_a_decided_and_applied_v2_batch_prints_no_commands(env):
+    ws = _ws()
+    write_json_atomic(ws.path("data", "batches", f"{BATCH}.json"), {
+        "schema_version": "mseo.batch/2", "batch_id": BATCH, "workspace": "fx", "week": W,
+        "created": "2026-11-09T12:00:00Z",
+        "items": [_v2_item(1, "applied"), _v2_item(2, "rejected"), _v2_item(3, "expired")]})
+    text = "\n".join(watchdog.workspace_sections(ws, DAY))
+    assert "mseo actions" not in text and "open action batch" not in text
+
+
+def test_v1_batch_history_is_still_read_but_offers_no_apply(env):
+    ws = _ws()
+    write_json_atomic(ws.path("data", "batches", "20261020T120000Z-fx-cd34.json"), {
+        "schema_version": "mseo.batch/1", "batch_id": "20261020T120000Z-fx-cd34", "workspace": "fx",
+        "items": [{"n": 1, "status": "proposed"}, {"n": 2, "approved": True}, {"n": 3}, {"n": 4, "status": "measured"}]})
+    lines = watchdog.workspace_sections(ws, DAY)
+    assert "open action batch: 2 item(s) proposed and not approved" in lines
+    assert not any("mseo actions" in line for line in lines)  # apply refuses a v1 batch: re-propose it
+
+
+# ------------------------------------------------------------------ review 2026-11-26: which findings withhold
+
+def _stale(source):
+    return {"workspace": "fx", "condition": "stale", "source": source, "detail": "x", "alert": True}
+
+
+def test_only_a_stale_required_source_withholds_the_heartbeat():
+    """A stale optional source still alerts by email, but its schedule is running: the switch keeps pinging. A
+    stale required source (sources.REGISTRY report == required) stops the pings."""
+    from mseo import sources
+
+    optional = [s for s, e in sources.REGISTRY.items() if e.report == "optional"]
+    required = [s for s, e in sources.REGISTRY.items() if e.report == "required"]
+    assert optional and required
+    assert watchdog.withhold_reason([_stale(s) for s in optional]) is None
+    assert watchdog.withhold_reason([_stale(required[0])]) == f"fx: stale ({required[0]})"
+
+
+def test_an_unreadable_scheduled_workspace_withholds_the_heartbeat(env):
+    """Review Low: a scheduled workspace whose customer.json no longer opens scans as nothing at all, so the pass
+    cannot say its schedule is alive."""
+    _cfg(env, heartbeat_url=HB_URL)
+    _schedule(env)
+    (env["root"] / "fx" / "customer.json").write_text("{not json")
+    f = Fetch()
+    result = watchdog.run(NOW, sender=lambda m: None, fetcher=f)
+    assert any(x["condition"] == "unreadable" and x["workspace"] == "fx" for x in result["findings"])
+    assert f.calls == [] and result["heartbeat"]["status"] == "withheld"
+    assert "fx: unreadable" in result["heartbeat"]["reason"]
+
+
+def test_an_unreadable_unscheduled_workspace_does_not_withhold():
+    assert watchdog.withhold_reason([{"workspace": "fy", "condition": "unreadable", "source": None,
+                                      "detail": "x", "alert": True}]) is None
+
+
+def test_the_summary_names_a_browser_fallback(env):
+    """CUJ 4: the digest says "via browser (quota)" for a source the browser fallback pulled."""
+    ws = _ws()
+    _record(ws, "ga4", "ok", started=NOW - dt.timedelta(days=1))
+    rec_dir = next(ws.path("data", "runs").iterdir())
+    rec = json.loads((rec_dir / "record.json").read_text())
+    rec.update(failure_class="fallback_used", fallback_reason="quota")
+    (rec_dir / "record.json").write_text(json.dumps(rec))
+    write_json_atomic(ws.path("data", "weeks", f"{W}.json"), {"sources": {
+        "ga4": {"status": "ok", "run_id": rec_dir.name, "metrics": {"sessions": 120}},
+        "search_console": {"status": "ok", "run_id": "gone", "metrics": {"clicks": 3}}}})
+    lines = watchdog.workspace_sections(ws, DAY)
+    assert "  ga4: sessions 120 (via browser (quota))" in lines and "  search_console: clicks 3" in lines
